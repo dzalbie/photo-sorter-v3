@@ -3,7 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invokeImageData } from './ipc';
 import { PhotoViewer } from './viewer';
-import { VideoOverlay } from './video';
+import { GifOverlay, VideoOverlay, isVideoPath } from './video';
 import { MediaNotice, heifPlaceholderImage, isHeifCodecMissing } from './heif';
 import { ImageCacheManager } from './cache';
 import { FilmstripBuilder } from './filmstrip';
@@ -27,6 +27,7 @@ export type { ImageRecord } from './types';
 class PhotoSorterApp {
   private viewer: PhotoViewer;
   private video: VideoOverlay;
+  private gif = new GifOverlay('gif-player');
   private notice = new MediaNotice('media-notice');
   private heifToastShown = false;
   private cache: ImageCacheManager;
@@ -51,8 +52,12 @@ class PhotoSorterApp {
 
   constructor() {
     this.viewer = new PhotoViewer('photo-canvas');
-    this.video = new VideoOverlay('video-player', 'video-badge', () => {
-      showToast('This video codec can\'t be played in-app; showing a still frame. (HEVC needs Microsoft "HEVC Video Extensions".)', 'BAD');
+    // Dragging the canvas pans the static frame: stop the GIF animation on top.
+    document.getElementById('photo-canvas')?.addEventListener('mousedown', () => this.gif.hide());
+    this.video = new VideoOverlay('video-player', 'video-badge', (path, message) => {
+      if (this.imagePaths[this.currentIndex] !== path) return;
+      this.notice.show(message);
+      showToast(message, 'BAD');
     });
     this.cache = new ImageCacheManager();
     this.filmstrip = new FilmstripBuilder();
@@ -102,7 +107,7 @@ class PhotoSorterApp {
       finishSorting: () => this.finishSorting(),
       toggleHUD: () => toggleHUD(),
       selectFolder: () => this.selectFolder(),
-      panBy: (dx, dy) => this.viewer.panBy(dx, dy),
+      panBy: (dx, dy) => { this.gif.hide(); this.viewer.panBy(dx, dy); },
       zoomBy: (f) => this.viewer.zoomBy(f),
       updateHUD: (m) => { this.gamepadActive = m; this.updateHUDControls(); },
       showToast: (m, s) => showToast(m, s),
@@ -182,6 +187,7 @@ class PhotoSorterApp {
   }
 
   private handleZoomChanged() {
+    this.gif.hide(); // zoomed view uses the static canvas frame
     if (this.currentIndex < 0) return;
     const path = this.imagePaths[this.currentIndex];
     if (this.viewer.getScale() > 1.5) {
@@ -246,7 +252,9 @@ class PhotoSorterApp {
   }
 
   private async displayMainImage(path: string) {
+    if (this.isCompareMode && isVideoPath(path)) this.exitCompareMode();
     this.video.update(this.isCompareMode ? null : path);
+    this.gif.hide();
     this.notice.hide();
     try {
       const cached = this.cache.getFromCache(path);
@@ -254,6 +262,7 @@ class PhotoSorterApp {
         const meta = await invoke<ImageRecord | null>('get_image_metadata_info', { path });
         this.viewer.setImage(cached, meta?.rotation || 0);
         this.viewer.setOverlays((meta?.pick || 0) === 1, meta?.star_rating || 0);
+        this.showGifIfCurrent(path, meta?.rotation || 0);
         return;
       }
       const blob = await invokeImageData(path, 'get_image_data');
@@ -264,6 +273,7 @@ class PhotoSorterApp {
         const meta = await invoke<ImageRecord | null>('get_image_metadata_info', { path });
         this.viewer.setImage(img, meta?.rotation || 0);
         this.viewer.setOverlays((meta?.pick || 0) === 1, meta?.star_rating || 0);
+        this.showGifIfCurrent(path, meta?.rotation || 0);
         URL.revokeObjectURL(url);
         this.cache.loadFullResolution(path, this.viewer, this.currentIndex, this.imagePaths);
       };
@@ -275,6 +285,11 @@ class PhotoSorterApp {
       }
       console.error('Failed to render image: ', err);
     }
+  }
+
+  private showGifIfCurrent(path: string, rotation: number) {
+    if (this.isCompareMode || this.imagePaths[this.currentIndex] !== path) return;
+    this.gif.update(path, rotation);
   }
 
   // HEIC without the Windows codec: show a stand-in card and tell the user
@@ -345,6 +360,7 @@ class PhotoSorterApp {
     const path = this.imagePaths[this.currentIndex];
     try {
       const newAngle = await invoke<number>('set_rotation', { path, direction });
+      this.gif.hide();
       const cached = this.cache.getFromCache(path);
       if (cached) this.viewer.setImage(cached, newAngle);
       else await this.navigateImage(this.currentIndex);
@@ -454,8 +470,13 @@ class PhotoSorterApp {
     if (total <= 1) return;
     let targetIdx = this.compareIndex;
     if (targetIdx < 0) targetIdx = Math.max(0, this.currentIndex - 1);
-    targetIdx = (targetIdx + direction + total) % total;
-    if (targetIdx === this.currentIndex) targetIdx = (targetIdx + direction + total) % total;
+    // Videos are never compare candidates: step over them (and the current item).
+    let steps = 0;
+    do {
+      targetIdx = (targetIdx + direction + total) % total;
+      steps++;
+    } while ((targetIdx === this.currentIndex || isVideoPath(this.imagePaths[targetIdx])) && steps <= total);
+    if (steps > total) { showToast('Tidak ada foto lain untuk dibandingkan', 'BAD'); return; }
     this.compareIndex = targetIdx;
     const path = this.imagePaths[targetIdx];
     try {
@@ -469,14 +490,24 @@ class PhotoSorterApp {
     } catch (err) { showToast('Compare load failed: ' + err, 'BAD'); }
   }
 
+  private exitCompareMode() {
+    this.isCompareMode = false; this.compareIndex = -1;
+    this.viewer.toggleCompare(false);
+  }
+
   private async toggleCompareMode() {
     if (this.isCompareMode) {
-      this.isCompareMode = false; this.compareIndex = -1;
-      this.viewer.toggleCompare(false);
+      this.exitCompareMode();
       this.video.update(this.imagePaths[this.currentIndex] ?? null);
     } else {
+      const current = this.imagePaths[this.currentIndex];
+      if (current && isVideoPath(current)) {
+        showToast('Compare tidak tersedia untuk video', 'BAD');
+        return;
+      }
       this.isCompareMode = true;
       this.video.hide();
+      this.gif.hide();
       this.viewer.toggleCompare(true);
       await this.navigateCompare(1);
     }
@@ -539,9 +570,10 @@ class PhotoSorterApp {
       if ((e.ctrlKey || e.metaKey) && e.key === '0') { e.preventDefault(); this.viewer.resetZoom(); return; }
 
       // Video playback binds are global and non-customizable:
-      // Ctrl+Space play/pause, Ctrl+Left/Right seek 5s.
+      // Ctrl+Space play/pause, Ctrl+Left/Right seek 5s, Ctrl+Shift+M mute.
       if (this.video.isActive() && (e.ctrlKey || e.metaKey)) {
         if (e.key === ' ') { e.preventDefault(); this.video.togglePlay(); return; }
+        if (e.shiftKey && e.key.toUpperCase() === 'M') { e.preventDefault(); this.video.toggleMute(); return; }
         if (e.key === 'ArrowLeft') { e.preventDefault(); this.video.seekBy(-5); return; }
         if (e.key === 'ArrowRight') { e.preventDefault(); this.video.seekBy(5); return; }
       }

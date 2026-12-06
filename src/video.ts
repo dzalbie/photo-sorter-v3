@@ -2,8 +2,8 @@
  * PHOTO SORTER V3 — VideoOverlay
  * Plays the current item in a <video> element layered over the canvas when
  * the item is a video. The canvas underneath still shows the extracted
- * poster frame, so compare mode, the filmstrip and caching work unchanged
- * and there is always something to look at if the codec can't be played.
+ * poster frame, so the filmstrip and caching work unchanged and there is
+ * always something to look at if the codec can't be played.
  */
 
 import { convertFileSrc } from '@tauri-apps/api/core';
@@ -11,9 +11,16 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 export const VIDEO_EXTENSIONS = ['MP4', 'MOV', 'M4V', 'HEVC'];
 export const HEIF_EXTENSIONS = ['HEIC', 'HEIF'];
 
+/** Shown when WebView2 can't decode the clip (almost always HEVC/H.265
+ * from an iPhone without Microsoft's codec installed). */
+export const HEVC_CODEC_MISSING_TEXT = 'Pasang HEVC Video Extensions dari Microsoft Store';
+
 // Raw HEVC elementary streams have no container: browsers can't play them,
 // so only the poster frame is shown.
 const POSTER_ONLY_EXTENSIONS = ['HEVC'];
+
+const VOLUME_KEY = 'video-volume';
+const MUTED_KEY = 'video-muted';
 
 export function extOf(path: string): string {
   const name = path.split(/[\\/]/).pop() || '';
@@ -29,26 +36,51 @@ export function isPlayablePath(path: string): boolean {
   return isVideoPath(path) && !POSTER_ONLY_EXTENSIONS.includes(extOf(path));
 }
 
+/** "m:ss" or "h:mm:ss" for the filmstrip badge; '' when unknown. */
+export function formatDuration(secs: number | null | undefined): string {
+  if (secs == null || !Number.isFinite(secs) || secs <= 0) return '';
+  const total = Math.round(secs);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+/** Saved volume (0..1) and mute state; defaults: full volume, not muted. */
+export function loadVolume(store: Pick<Storage, 'getItem'>): { volume: number; muted: boolean } {
+  const v = parseFloat(store.getItem(VOLUME_KEY) ?? '');
+  return {
+    volume: Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1,
+    muted: store.getItem(MUTED_KEY) === '1',
+  };
+}
+
+export function saveVolume(store: Pick<Storage, 'setItem'>, volume: number, muted: boolean) {
+  store.setItem(VOLUME_KEY, String(volume));
+  store.setItem(MUTED_KEY, muted ? '1' : '0');
+}
+
 export class VideoOverlay {
   private el: HTMLVideoElement;
   private badge: HTMLElement | null;
   private currentPath: string | null = null;
 
-  constructor(videoId: string, badgeId: string, private onUnplayable: (path: string) => void) {
+  constructor(videoId: string, badgeId: string, private onUnplayable: (path: string, message: string) => void) {
     this.el = document.getElementById(videoId) as HTMLVideoElement;
     this.badge = document.getElementById(badgeId);
-    // Muted autoplay is always allowed; the user can unmute with the native
-    // controls and the choice sticks because the element is reused.
-    this.el.muted = true;
+    const saved = loadVolume(localStorage);
+    this.el.volume = saved.volume;
+    this.el.muted = saved.muted;
     this.el.loop = true;
-    // Never keep keyboard focus: Space/arrows belong to the culling hotkeys.
+    this.el.addEventListener('volumechange', () => saveVolume(localStorage, this.el.volume, this.el.muted));
+    // Never keep keyboard focus: Space/arrows/1-2-3 belong to the culling hotkeys.
     this.el.addEventListener('focus', () => this.el.blur());
-    this.el.addEventListener('error', () => {
-      if (!this.currentPath || !this.el.getAttribute('src')) return;
-      const failed = this.currentPath;
-      this.hidePlayer();
-      this.setBadge(true);
-      this.onUnplayable(failed);
+    this.el.addEventListener('error', () => this.fail());
+    // Audio-only playback of an HEVC clip (no video decoder) shows up as a
+    // 0x0 video once data is loaded.
+    this.el.addEventListener('loadeddata', () => {
+      if (this.el.videoWidth === 0 && this.el.videoHeight === 0) this.fail();
     });
   }
 
@@ -68,7 +100,13 @@ export class VideoOverlay {
     this.setBadge(false);
     this.el.src = convertFileSrc(path);
     this.el.style.display = 'block';
-    this.el.play().catch(() => { /* paused until the user presses play */ });
+    this.el.play().catch(() => {
+      // Autoplay with sound may be refused; retry muted (the user unmutes).
+      if (!this.el.muted && this.currentPath === path) {
+        this.el.muted = true;
+        this.el.play().catch(() => { /* stays paused until the user presses play */ });
+      }
+    });
   }
 
   hide() {
@@ -87,9 +125,22 @@ export class VideoOverlay {
     else this.el.pause();
   }
 
+  toggleMute() {
+    if (!this.isActive()) return;
+    this.el.muted = !this.el.muted;
+  }
+
   seekBy(seconds: number) {
     if (!this.isActive() || !Number.isFinite(this.el.duration)) return;
     this.el.currentTime = Math.max(0, Math.min(this.el.duration, this.el.currentTime + seconds));
+  }
+
+  private fail() {
+    if (!this.currentPath || !this.el.getAttribute('src')) return;
+    const failed = this.currentPath;
+    this.hidePlayer();
+    this.setBadge(true);
+    this.onUnplayable(failed, HEVC_CODEC_MISSING_TEXT);
   }
 
   private hidePlayer() {
@@ -103,5 +154,39 @@ export class VideoOverlay {
 
   private setBadge(visible: boolean) {
     if (this.badge) this.badge.style.display = visible ? 'block' : 'none';
+  }
+}
+
+/**
+ * Animated GIFs: the canvas can only paint a static frame, so the GIF plays
+ * in an <img> on top while the view is untouched. Any zoom, pan or rotate
+ * hides it and the canvas (first frame) takes over.
+ */
+export class GifOverlay {
+  private el: HTMLImageElement;
+  private currentPath: string | null = null;
+
+  constructor(imgId: string) {
+    this.el = document.getElementById(imgId) as HTMLImageElement;
+  }
+
+  update(path: string | null, rotation: number) {
+    if (!path || extOf(path) !== 'GIF' || rotation !== 0) {
+      this.hide();
+      return;
+    }
+    if (this.currentPath !== path) {
+      this.currentPath = path;
+      this.el.src = convertFileSrc(path);
+    }
+    this.el.style.display = 'block';
+  }
+
+  hide() {
+    this.el.style.display = 'none';
+    if (this.currentPath) {
+      this.el.removeAttribute('src');
+      this.currentPath = null;
+    }
   }
 }
