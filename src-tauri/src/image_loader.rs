@@ -3,6 +3,7 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use image::{DynamicImage, GenericImageView, ImageReader};
 use exif::{In, Reader as ExifReader, Tag, Value};
+use crate::{constants, media};
 
 #[derive(Debug, Clone)]
 pub struct DecodedImage {
@@ -49,25 +50,41 @@ pub fn extract_raw_preview<P: AsRef<Path>>(file_path: P) -> Option<Vec<u8>> {
     Some(buffer)
 }
 
-/// Loads and resizes an image to fit a viewport box (e.g. 1920x1080)
+fn encode_jpeg(img: &DynamicImage) -> Option<Vec<u8>> {
+    // JPEG has no alpha channel: flatten first (PNG/GIF/HEIC may carry one).
+    let rgb = DynamicImage::ImageRgb8(img.to_rgb8());
+    let mut jpeg_bytes = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut jpeg_bytes);
+    rgb.write_to(&mut cursor, image::ImageFormat::Jpeg).ok()?;
+    Some(jpeg_bytes)
+}
+
+/// Loads and resizes an image to fit a viewport box (e.g. 1920x1080).
+/// HEIC/HEIF and video files are decoded via [`crate::media`] (a video
+/// yields one representative frame).
 pub fn load_and_scale_image<P: AsRef<Path>>(file_path: P, max_dim: u32) -> Option<DecodedImage> {
-    let ext = file_path.as_ref().extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-        
-    let is_raw = matches!(ext.as_str(), "nef" | "cr2" | "arw" | "dng" | "cr3" | "orf" | "rw2" | "pef");
-    
+    let is_raw = constants::is_raw(&file_path);
+    let format = "image/jpeg";
+
+    if let Some(img) = media::decode_special(&file_path, Some(max_dim)) {
+        let img = if img.width() > max_dim || img.height() > max_dim {
+            img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+        } else {
+            img
+        };
+        let (w, h) = img.dimensions();
+        return Some(DecodedImage { bytes: encode_jpeg(&img)?, format, width: w, height: h });
+    }
+
     let img_bytes = if is_raw {
         extract_raw_preview(&file_path)?
     } else {
         std::fs::read(&file_path).ok()?
     };
-    
-    let format = "image/jpeg";
 
     // Fast path: check dimensions without full decode.
-    // For JPG/PNG/WebP that are already ≤ max_dim, skip decode entirely.
+    // For JPG/PNG/WebP/GIF that are already ≤ max_dim, skip decode entirely
+    // (the webview decodes the original bytes itself).
     if !is_raw {
         if let Ok(reader) = ImageReader::new(std::io::Cursor::new(&img_bytes)).with_guessed_format() {
             if let Ok((w, h)) = reader.into_dimensions() {
@@ -90,12 +107,9 @@ pub fn load_and_scale_image<P: AsRef<Path>>(file_path: P, max_dim: u32) -> Optio
     let (w, h) = img.dimensions();
     if w > max_dim || h > max_dim {
         let scaled = img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle);
-        let mut jpeg_bytes = Vec::new();
-        let mut cursor = std::io::Cursor::new(&mut jpeg_bytes);
-        scaled.write_to(&mut cursor, image::ImageFormat::Jpeg).ok()?;
         let (sw, sh) = scaled.dimensions();
         Some(DecodedImage {
-            bytes: jpeg_bytes,
+            bytes: encode_jpeg(&scaled)?,
             format,
             width: sw,
             height: sh,
@@ -111,12 +125,12 @@ pub fn load_and_scale_image<P: AsRef<Path>>(file_path: P, max_dim: u32) -> Optio
 }
 
 pub fn load_image_unscaled<P: AsRef<Path>>(file_path: P) -> Option<DecodedImage> {
-    let ext = file_path.as_ref().extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-        
-    let is_raw = matches!(ext.as_str(), "nef" | "cr2" | "arw" | "dng" | "cr3" | "orf" | "rw2" | "pef");
+    let is_raw = constants::is_raw(&file_path);
+
+    if let Some(img) = media::decode_special(&file_path, None) {
+        let (w, h) = img.dimensions();
+        return Some(DecodedImage { bytes: encode_jpeg(&img)?, format: "image/jpeg", width: w, height: h });
+    }
     
     let img_bytes = if is_raw {
         if let Some(preview) = extract_raw_preview(&file_path) {
@@ -125,10 +139,7 @@ pub fn load_image_unscaled<P: AsRef<Path>>(file_path: P) -> Option<DecodedImage>
             // If no RAW preview, try full raw decode via image crate
             let img = ImageReader::open(&file_path).ok()?.decode().ok()?;
             let (w, h) = img.dimensions();
-            let mut jpeg_bytes = Vec::new();
-            let mut cursor = std::io::Cursor::new(&mut jpeg_bytes);
-            img.write_to(&mut cursor, image::ImageFormat::Jpeg).ok()?;
-            return Some(DecodedImage { bytes: jpeg_bytes, format: "image/jpeg", width: w, height: h });
+            return Some(DecodedImage { bytes: encode_jpeg(&img)?, format: "image/jpeg", width: w, height: h });
         }
     } else {
         std::fs::read(&file_path).ok()?
@@ -204,31 +215,25 @@ pub fn calculate_focus_score(img: &DynamicImage) -> f64 {
 
 /// Generates a thumbnail JPEG and returns it along with the focus score.
 pub fn generate_thumbnail<P: AsRef<Path>>(file_path: P, target_height: u32) -> Option<(Vec<u8>, f64)> {
-    let ext = file_path.as_ref().extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-        
-    let is_raw = matches!(ext.as_str(), "nef" | "cr2" | "arw" | "dng" | "cr3" | "orf" | "rw2" | "pef");
-    
-    let img_bytes = if is_raw {
-        extract_raw_preview(&file_path)?
+    let is_raw = constants::is_raw(&file_path);
+
+    let img = if let Some(img) = media::decode_special(&file_path, Some(target_height * 4)) {
+        img
     } else {
-        std::fs::read(&file_path).ok()?
+        let img_bytes = if is_raw {
+            extract_raw_preview(&file_path)?
+        } else {
+            std::fs::read(&file_path).ok()?
+        };
+        ImageReader::new(std::io::Cursor::new(&img_bytes))
+            .with_guessed_format().ok()?
+            .decode().ok()?
     };
-    
-    let img = ImageReader::new(std::io::Cursor::new(&img_bytes))
-        .with_guessed_format().ok()?
-        .decode().ok()?;
         
     let scaled = img.resize_to_fill(target_height * 3 / 2, target_height, image::imageops::FilterType::Triangle);
     let blur_score = calculate_focus_score(&scaled);
     
-    let mut jpeg_bytes = Vec::new();
-    let mut cursor = std::io::Cursor::new(&mut jpeg_bytes);
-    scaled.write_to(&mut cursor, image::ImageFormat::Jpeg).ok()?;
-    
-    Some((jpeg_bytes, blur_score))
+    Some((encode_jpeg(&scaled)?, blur_score))
 }
 
 /// Wire format for `get_thumbnail_data` raw IPC responses:

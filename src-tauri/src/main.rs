@@ -22,7 +22,13 @@ fn get_db_path(app: &tauri::AppHandle) -> PathBuf {
 #[tauri::command]
 fn open_folder(app: tauri::AppHandle, state: State<'_, AppState>, path: String) -> AppResult<usize> {
     let db_path = get_db_path(&app);
-    state.load_images(db_path, &path)
+    let count = state.load_images(db_path, &path)?;
+    // Let the webview stream videos from this folder (and only this folder)
+    // through the asset protocol for in-app playback.
+    if let Err(e) = app.asset_protocol_scope().allow_directory(&path, true) {
+        eprintln!("Failed to allow asset access to {}: {}", path, e);
+    }
+    Ok(count)
 }
 
 #[tauri::command]
@@ -68,7 +74,7 @@ fn restore_checkpoint(state: State<'_, AppState>, root: Option<String>) -> AppRe
     state.restore_checkpoint()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_image_data(state: State<'_, AppState>, path: String) -> AppResult<tauri::ipc::Response> {
     if let Some(cached) = state.image_cache.get_scaled(&path) {
         return Ok(tauri::ipc::Response::new(cached));
@@ -79,7 +85,7 @@ fn get_image_data(state: State<'_, AppState>, path: String) -> AppResult<tauri::
     Ok(tauri::ipc::Response::new(decoded.bytes))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_full_image_data(state: State<'_, AppState>, path: String) -> AppResult<tauri::ipc::Response> {
     if let Some(cached) = state.image_cache.get_fullres(&path) {
         return Ok(tauri::ipc::Response::new(cached));
@@ -90,7 +96,7 @@ fn get_full_image_data(state: State<'_, AppState>, path: String) -> AppResult<ta
     Ok(tauri::ipc::Response::new(decoded.bytes))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_thumbnail_data(state: State<'_, AppState>, path: String) -> AppResult<tauri::ipc::Response> {
     // Snapshot the DB handle + record under the lock, then release it before
     // generating so thumbnail work never blocks other state.db readers.

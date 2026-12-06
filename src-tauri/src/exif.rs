@@ -16,6 +16,14 @@ pub struct ExifMetadata {
 }
 
 pub fn extract_exif<P: AsRef<Path>>(file_path: P) -> Option<ExifMetadata> {
+    // Videos carry no EXIF block; don't waste a parse on multi-GB files.
+    if crate::constants::is_video(&file_path) {
+        return None;
+    }
+    // HEIF stores rotation in its own container (irot/imir), which the
+    // decoders (WIC, ffmpeg) already apply to the pixels. Applying the EXIF
+    // orientation on top would rotate iPhone photos twice.
+    let ignore_orientation = crate::constants::is_heif(&file_path);
     let file = File::open(file_path).ok()?;
     let mut buf_reader = BufReader::new(file);
     let exif_reader = Reader::new();
@@ -96,6 +104,9 @@ pub fn extract_exif<P: AsRef<Path>>(file_path: P) -> Option<ExifMetadata> {
     }
     
     // Orientation
+    if ignore_orientation {
+        return Some(meta);
+    }
     if let Some(field) = exif.get_field(Tag::Orientation, In::PRIMARY) {
         let val = match field.value {
             Value::Short(ref v) if !v.is_empty() => Some(v[0] as i32),
