@@ -6,16 +6,84 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::constants;
 
-/// Hex sha1 of a file; empty string on read failure (never blocks a move).
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0xf) as usize] as char);
+    }
+    out
+}
+
+/// Hex sha1 of the whole file, streamed (never loads a multi-GB file into
+/// memory); empty string on read failure (never blocks a move).
 fn sha1_of(path: &Path) -> String {
     use sha1::{Digest, Sha1};
-    match fs::read(path) {
-        Ok(bytes) => {
-            let mut hasher = Sha1::new();
-            hasher.update(&bytes);
-            hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+    use std::io::Read;
+    let Ok(mut file) = fs::File::open(path) else { return String::new() };
+    let mut hasher = Sha1::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(_) => return String::new(),
         }
-        Err(_) => String::new(),
+    }
+    hex(&hasher.finalize())
+}
+
+/// Prefix marking a sampled fingerprint in the checkpoint's `sha1` field.
+const FAST_PREFIX: &str = "fast1:";
+/// Bytes hashed from each end of a video for the sampled fingerprint.
+const FAST_SAMPLE: u64 = 4 << 20;
+
+/// Videos are often several GB, and hashing all of them made export crawl.
+/// Their fingerprint is sha1(size || first 4 MiB || last 4 MiB), stored as
+/// "fast1:<hex>". It still catches truncation, re-encoding and edits to the
+/// container header/index; a change that only touches the middle of the
+/// file and keeps its size is not detected (documented trade-off).
+fn fast_fingerprint(path: &Path) -> String {
+    use sha1::{Digest, Sha1};
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = fs::File::open(path) else { return String::new() };
+    let Ok(len) = file.metadata().map(|m| m.len()) else { return String::new() };
+    let mut hasher = Sha1::new();
+    hasher.update(len.to_le_bytes());
+    let mut read_span = |file: &mut fs::File, start: u64, n: u64| -> bool {
+        let mut buf = vec![0u8; n as usize];
+        file.seek(SeekFrom::Start(start)).is_ok() && file.read_exact(&mut buf).is_ok() && {
+            hasher.update(&buf);
+            true
+        }
+    };
+    let head = len.min(FAST_SAMPLE);
+    if !read_span(&mut file, 0, head) {
+        return String::new();
+    }
+    if len > FAST_SAMPLE {
+        let tail_start = len.saturating_sub(FAST_SAMPLE).max(head);
+        if !read_span(&mut file, tail_start, len - tail_start) {
+            return String::new();
+        }
+    }
+    format!("{FAST_PREFIX}{}", hex(&hasher.finalize()))
+}
+
+/// Integrity fingerprint recorded at export time.
+fn fingerprint(path: &Path) -> String {
+    if constants::is_video(path) { fast_fingerprint(path) } else { sha1_of(path) }
+}
+
+/// Re-computes a recorded fingerprint with the same method it was made
+/// with (old checkpoints hold plain full-file sha1s).
+fn matches_fingerprint(path: &Path, recorded: &str) -> bool {
+    if recorded.starts_with(FAST_PREFIX) {
+        fast_fingerprint(path) == recorded
+    } else {
+        sha1_of(path) == recorded
     }
 }
 
@@ -118,7 +186,7 @@ impl AppState {
                     // real now): a recorded sha1 that no longer matches the
                     // exported file means something touched it post-export.
                     // Leave it where it is rather than restoring corrupt data.
-                    if !op.sha1.is_empty() && sha1_of(exp) != op.sha1 { continue; }
+                    if !op.sha1.is_empty() && !matches_fingerprint(exp, &op.sha1) { continue; }
                     let parent = orig.parent().unwrap();
                     fs::create_dir_all(parent).unwrap_or(());
                     if fs::rename(exp, orig).is_ok() { restored += 1; }
@@ -178,7 +246,7 @@ impl AppState {
                 }
             }
             let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-            let sha1 = sha1_of(path); // before the move, while the source is in place
+            let sha1 = fingerprint(path); // before the move, while the source is in place
             let target_path = unique_target(target_path);
             let move_ok = fs::rename(path, &target_path).is_ok()
                 || (fs::copy(path, &target_path).is_ok() && fs::remove_file(path).is_ok());
@@ -212,6 +280,60 @@ mod tests {
 
     fn read(p: &Path) -> Vec<u8> {
         fs::read(p).unwrap()
+    }
+
+    #[test]
+    fn video_export_uses_fast_fingerprint_and_restores() {
+        // 9 MiB "video": bigger than both 4 MiB samples, so head + tail apply.
+        let big: Vec<u8> = (0..9u32 << 20).map(|i| (i % 251) as u8).collect();
+        let (state, root) = project_with_files(&[("clip.mp4", &big), ("a.jpg", b"AAA")]);
+        let clip = norm_path(&root.join("clip.mp4"));
+        let a = norm_path(&root.join("a.jpg"));
+        state.rate_image(&clip, Some("GOOD")).unwrap();
+        state.rate_image(&a, Some("BAD")).unwrap();
+        state.finish_sorting().unwrap();
+
+        let cp: Checkpoint = serde_json::from_str(
+            &fs::read_to_string(root.join(".photosorter_checkpoint.json")).unwrap(),
+        ).unwrap();
+        let op = |name: &str| cp.operations.iter().find(|o| o.original_path.ends_with(name)).unwrap().clone();
+        assert!(op("clip.mp4").sha1.starts_with(FAST_PREFIX), "video uses sampled fingerprint");
+        assert_eq!(op("a.jpg").sha1.len(), 40, "photos keep the full sha1");
+
+        state.set_root_folder(&root.to_string_lossy());
+        assert_eq!(state.restore_checkpoint().unwrap(), 2);
+        assert_eq!(read(&root.join("clip.mp4")), big);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn fast_fingerprint_detects_head_tail_and_size_changes() {
+        let (_state, root) = project_with_files(&[("v.mov", &vec![7u8; 10 << 20])]);
+        let p = root.join("v.mov");
+        let original = fast_fingerprint(&p);
+        assert!(matches_fingerprint(&p, &original));
+
+        let mut bytes = fs::read(&p).unwrap();
+        bytes[10] ^= 1; // header edit
+        fs::write(&p, &bytes).unwrap();
+        assert!(!matches_fingerprint(&p, &original));
+
+        bytes[10] ^= 1;
+        bytes.push(0); // size change
+        fs::write(&p, &bytes).unwrap();
+        assert!(!matches_fingerprint(&p, &original));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn legacy_full_sha1_checkpoints_still_verify() {
+        let (_state, root) = project_with_files(&[("old.mp4", b"legacy bytes")]);
+        let p = root.join("old.mp4");
+        // sha1("legacy bytes") as an old checkpoint would have stored it.
+        let legacy = sha1_of(&p);
+        assert_eq!(legacy.len(), 40);
+        assert!(matches_fingerprint(&p, &legacy));
+        cleanup(&root);
     }
 
     #[test]
