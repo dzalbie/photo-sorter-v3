@@ -8,10 +8,11 @@
 
 export const HEIF_CODEC_MISSING_TEXT = 'Pasang HEIF Image Extensions dari Microsoft Store';
 
-/** True when a preview error means "HEIF codec not available". */
+/** True when a HEIC/HEIF preview error means a codec is missing: the HEIF
+ * extension itself, or the HEVC one that HEIC pixels need. */
 export function isHeifCodecMissing(err: unknown): boolean {
   const msg = typeof err === 'string' ? err : (err as { message?: string })?.message ?? String(err);
-  return msg.includes('HEIF');
+  return msg.includes('HEIF') || msg.includes('HEVC');
 }
 
 let placeholder: Promise<HTMLImageElement> | null = null;

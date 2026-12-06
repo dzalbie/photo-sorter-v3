@@ -32,6 +32,10 @@ export function isVideoPath(path: string): boolean {
   return VIDEO_EXTENSIONS.includes(extOf(path));
 }
 
+export function isHeifPath(path: string): boolean {
+  return HEIF_EXTENSIONS.includes(extOf(path));
+}
+
 export function isPlayablePath(path: string): boolean {
   return isVideoPath(path) && !POSTER_ONLY_EXTENSIONS.includes(extOf(path));
 }
@@ -65,6 +69,9 @@ export class VideoOverlay {
   private el: HTMLVideoElement;
   private badge: HTMLElement | null;
   private currentPath: string | null = null;
+  // Set while the app itself changes volume/mute (autoplay fallback), so
+  // only the user's own choices are remembered.
+  private programmaticVolume = false;
 
   constructor(videoId: string, badgeId: string, private onUnplayable: (path: string, message: string) => void) {
     this.el = document.getElementById(videoId) as HTMLVideoElement;
@@ -73,7 +80,9 @@ export class VideoOverlay {
     this.el.volume = saved.volume;
     this.el.muted = saved.muted;
     this.el.loop = true;
-    this.el.addEventListener('volumechange', () => saveVolume(localStorage, this.el.volume, this.el.muted));
+    this.el.addEventListener('volumechange', () => {
+      if (!this.programmaticVolume) saveVolume(localStorage, this.el.volume, this.el.muted);
+    });
     // Never keep keyboard focus: Space/arrows/1-2-3 belong to the culling hotkeys.
     this.el.addEventListener('focus', () => this.el.blur());
     this.el.addEventListener('error', () => this.fail());
@@ -103,7 +112,10 @@ export class VideoOverlay {
     this.el.play().catch(() => {
       // Autoplay with sound may be refused; retry muted (the user unmutes).
       if (!this.el.muted && this.currentPath === path) {
+        this.programmaticVolume = true;
         this.el.muted = true;
+        // volumechange is dispatched asynchronously: clear the flag after it.
+        setTimeout(() => { this.programmaticVolume = false; }, 0);
         this.el.play().catch(() => { /* stays paused until the user presses play */ });
       }
     });
@@ -113,6 +125,17 @@ export class VideoOverlay {
     this.hidePlayer();
     this.setBadge(false);
     this.currentPath = null;
+  }
+
+  /**
+   * Hide the player and wait until the webview has let go of the file
+   * (Windows can't move or trash a file that is still open).
+   */
+  release(): Promise<void> {
+    const hadSource = !!this.el.getAttribute('src');
+    this.hide();
+    if (!hadSource) return Promise.resolve();
+    return new Promise((resolve) => setTimeout(resolve, 300));
   }
 
   isActive(): boolean {
@@ -175,15 +198,22 @@ export class GifOverlay {
       this.hide();
       return;
     }
-    if (this.currentPath !== path) {
-      this.currentPath = path;
-      this.el.src = convertFileSrc(path);
+    if (this.currentPath === path && this.el.complete && this.el.naturalWidth > 0) {
+      this.el.style.display = 'block';
+      return;
     }
-    this.el.style.display = 'block';
+    this.currentPath = path;
+    // Only cover the canvas once the animation has loaded (no blank flash;
+    // if it fails to load, the canvas keeps showing the first frame).
+    this.el.onload = () => { if (this.currentPath === path) this.el.style.display = 'block'; };
+    this.el.onerror = () => { if (this.currentPath === path) this.hide(); };
+    this.el.src = convertFileSrc(path);
   }
 
   hide() {
     this.el.style.display = 'none';
+    this.el.onload = null;
+    this.el.onerror = null;
     if (this.currentPath) {
       this.el.removeAttribute('src');
       this.currentPath = null;

@@ -3,7 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invokeImageData } from './ipc';
 import { PhotoViewer } from './viewer';
-import { GifOverlay, VideoOverlay, isVideoPath } from './video';
+import { GifOverlay, VideoOverlay, isHeifPath, isVideoPath } from './video';
 import { MediaNotice, heifPlaceholderImage, isHeifCodecMissing } from './heif';
 import { ImageCacheManager } from './cache';
 import { FilmstripBuilder } from './filmstrip';
@@ -279,7 +279,7 @@ class PhotoSorterApp {
       };
       img.src = url;
     } catch (err) {
-      if (isHeifCodecMissing(err)) {
+      if (isHeifPath(path) && isHeifCodecMissing(err)) {
         await this.showHeifPlaceholder(path, String(err));
         return;
       }
@@ -371,8 +371,9 @@ class PhotoSorterApp {
     if (this.currentIndex < 0) return;
     const confirmDelete = await showCustomDialog('Move to Trash', 'Permanently move this photo to the system Trash?', true);
     if (!confirmDelete) return;
+    const shownPath = this.imagePaths[this.currentIndex];
     try {
-      this.video.hide(); // release the file handle so Windows can move it
+      await this.video.release(); // Windows can't trash a file that is still open
       const deletedPath = await invoke<string | null>('delete_current_image');
       if (deletedPath) {
         showToast('Photo moved to Trash', 'BAD');
@@ -380,8 +381,13 @@ class PhotoSorterApp {
         this.filmstrip.rebuild(this.imagePaths, (i) => this.navigateImage(i));
         if (this.imagePaths.length > 0) await this.navigateImage(this.currentIndex);
         else this.confirmReturnToMenu();
+      } else {
+        this.video.update(shownPath);
       }
-    } catch (err) { showToast('Failed to trash photo: ' + err, 'BAD'); }
+    } catch (err) {
+      this.video.update(shownPath); // still here: show it again
+      showToast('Failed to trash photo: ' + err, 'BAD');
+    }
   }
 
   private async undoLastRating() {
@@ -402,13 +408,16 @@ class PhotoSorterApp {
     if (!await showCustomDialog('Finish Sorting', 'Are you sure you want to finish sorting? This will move all rated photos to their category folders.', true)) return;
     try {
       showProgressIndicator(true);
-      this.video.hide(); // an open video can't be moved on Windows
+      await this.video.release(); // an open video can't be moved on Windows
       const [movedCount, summary] = await invoke<[number, Record<string, number>]>('finish_sorting');
       const summaryParts = Object.entries(summary).map(([folder, count]) => `${folder}: ${count}`);
       const msg = `Export finished!\nMoved: ${movedCount} photos.\n\n${summaryParts.join(' | ')}`;
       await showCustomDialog('Export Complete', msg, false);
       this.returnToMenu();
-    } catch (err) { showToast('Export failed: ' + err, 'BAD'); }
+    } catch (err) {
+      this.video.update(this.imagePaths[this.currentIndex] ?? null);
+      showToast('Export failed: ' + err, 'BAD');
+    }
     finally { showProgressIndicator(false); }
   }
 
@@ -476,7 +485,11 @@ class PhotoSorterApp {
       targetIdx = (targetIdx + direction + total) % total;
       steps++;
     } while ((targetIdx === this.currentIndex || isVideoPath(this.imagePaths[targetIdx])) && steps <= total);
-    if (steps > total) { showToast('Tidak ada foto lain untuk dibandingkan', 'BAD'); return; }
+    if (steps > total) {
+      showToast('Tidak ada foto lain untuk dibandingkan', 'BAD');
+      this.exitCompareMode();
+      return;
+    }
     this.compareIndex = targetIdx;
     const path = this.imagePaths[targetIdx];
     try {
@@ -531,6 +544,8 @@ class PhotoSorterApp {
   private returnToMenu() {
     this.rootFolder = ''; this.imagePaths = []; this.currentIndex = -1;
     this.video.hide();
+    this.gif.hide();
+    this.notice.hide();
     this.cache.clear();
     document.getElementById('workspace-screen')?.classList.remove('active');
     document.getElementById('menu-screen')?.classList.add('active');

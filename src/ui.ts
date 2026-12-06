@@ -273,7 +273,7 @@ export function renderMetadataInfo(img: ImageRecord, ctx: MetadataContext) {
   document.getElementById('info-type')!.textContent = `${ext} ${kind}`;
   const exifLabel = document.getElementById('info-exif')!;
   if (isVideo) {
-    exifLabel.textContent = 'Video · Ctrl+Space play/pause · Ctrl+←/→ seek';
+    exifLabel.textContent = 'Video · Ctrl+Space play/pause · Ctrl+←/→ seek · Ctrl+Shift+M mute';
   } else if (img.camera_model) {
     const parts: string[] = [img.camera_model];
     if (img.iso) parts.push(`ISO ${img.iso}`);
