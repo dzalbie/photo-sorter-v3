@@ -91,9 +91,12 @@ Foto bakal otomatis ke-sortir ke dalam folder:
 - **Foto** — JPG, PNG, WebP, GIF, HEIC/HEIF (iPhone)
   - HEIC di Windows dibuka langsung sama Windows (WIC). Butuh **HEIF Image Extensions** gratis dari Microsoft Store (foto iPhone juga butuh **HEVC Video Extensions**). Kalau belum terpasang, aplikasi nampilin "Pasang HEIF Image Extensions dari Microsoft Store" plus gambar pengganti; file-nya tetap bisa di-rating, di-pick, dan di-export
   - Tanggal foto, kamera, dan orientasi diambil dari EXIF HEIC, atau dari metadata Windows kalau EXIF-nya nggak kebaca
-- **Video** — MP4, MOV, M4V, HEVC. Bisa diputar langsung di viewer (Ctrl+Space play/pause, Ctrl+←/→ maju/mundur 5 detik), di-sort ke folder kategori sama kayak foto
-  - Thumbnail diambil dari thumbnail Windows Explorer. Biar frame-nya paling bagus di semua codec, taruh [ffmpeg](https://ffmpeg.org/download.html) di PATH atau di sebelah `.exe` aplikasi (opsional; juga dipake buat HEIC di macOS/Linux)
-  - Putar video HEVC/H.265 butuh "HEVC Video Extensions" dari Microsoft. File `.hevc` mentah (tanpa container) cuma nampilin gambar diam
+- **GIF** — GIF animasi diputar di viewer; pas di-zoom/diputar yang tampil frame pertama. Thumbnail dan meter fokus pake frame pertama
+- **Video** — MP4, MOV, M4V (termasuk HEVC/H.265 dari iPhone) dan `.hevc` mentah. Rating, pick, undo, dan export sama persis kayak foto
+  - Diputar langsung di viewer dengan kontrol di layar; `Ctrl+Space` play/pause, `Ctrl+←/→` maju/mundur 5 detik, `Ctrl+Shift+M` mute. Volume diingat. Lihat [shortcut keyboard](../keyboard_shortcuts.md)
+  - Filmstrip nampilin badge `▶` plus durasi. Thumbnail diambil dari thumbnail Windows Explorer (di-cache kayak thumbnail foto); kalau Windows nggak bisa bikin, muncul ikon video. [ffmpeg](https://ffmpeg.org/download.html) di PATH opsional sebagai cadangan
+  - Putar HEVC/H.265 butuh **HEVC Video Extensions** dari Microsoft Store; kalau belum ada, muncul "Pasang HEVC Video Extensions dari Microsoft Store" dan gambar diam. File `.hevc` mentah (tanpa container) selalu cuma gambar diam
+  - Mode compare dan meter fokus disembunyiin buat video. Export pake fingerprint cepat buat video
 - **EXIF display** — liat ISO, aperture, shutter speed, lens, kamera.
 - **Compare mode** — pencet `C` buat liat 2 foto side-by-side. Pilih yang paling tajam.
 - **Focus meter** — deteksi blur otomatis, ditampilin pake warna (ijo/kuning/merah).

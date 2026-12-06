@@ -15,16 +15,41 @@ Media support: sort more than camera photos.
   viewer shows "Pasang HEIF Image Extensions dari Microsoft Store" with a
   placeholder; rating, pick and export still work, and placeholder
   thumbnails are not cached so real ones appear once the codec is installed.
-- **Video**: MP4, MOV, M4V and raw HEVC. Filmstrip thumbnails come from
-  ffmpeg (optional, PATH or next to the .exe), else the Windows Explorer
-  thumbnail, else a placeholder. Videos play in the viewer
-  (Ctrl+Space play/pause, Ctrl+Left/Right seek 5s) and are rated, picked,
-  exported and trashed like photos.
+- **GIF**: thumbnails and the focus score use the first frame; the viewer
+  animates GIFs in an `<img>` over the canvas, and zoom/pan/rotate switch
+  to the static first frame.
+- **Video**: MP4, MOV, M4V (incl. iPhone HEVC) and raw HEVC. Records carry
+  `media_type` ("image"/"video") and, on Windows, `duration_secs`.
+  Filmstrip thumbnails come from the Windows Shell thumbnail API (cached in
+  the existing DB), with ffmpeg as an optional fallback and a generic video
+  icon otherwise; a `▶ m:ss` badge marks videos. Videos play in the viewer
+  via the asset protocol (Ctrl+Space play/pause, Ctrl+Left/Right seek 5s,
+  Ctrl+Shift+M mute; volume remembered) and are rated, picked, undone,
+  exported and trashed like photos. Compare mode and the focus meter are
+  hidden for videos. Unplayable clips show "Pasang HEVC Video Extensions
+  dari Microsoft Store" and keep a still frame.
+- **Export**: videos use a fast fingerprint (sha1 of size + first/last
+  4 MiB, stored as `fast1:…`) instead of hashing the whole file; photo
+  sha1s are now streamed instead of read into memory. Old checkpoints still
+  verify.
 - **Performance**: image/thumbnail decoding no longer runs on the UI thread.
 - **Security**: the asset protocol used for video playback is scoped at
   runtime to the opened folder only.
 - **CI**: pull requests build the Windows installers (.exe/.msi) and
   attach them as workflow artifacts.
+
+Decisions (simplest option where unsure):
+- Video shortcuts are fixed `Ctrl` combos rather than new remappable
+  actions, so default and custom bindings (1/2/3, Space, N/P...) can't clash.
+- Placeholder thumbnails (missing codec) are not cached, so real ones
+  appear after installing the codec; real thumbnails use the existing cache.
+- Video duration comes from Windows metadata only; elsewhere the badge
+  shows just `▶`.
+- A GIF stays static (first frame) once zoomed, panned or rotated until
+  you move to another item and back.
+- The fast video fingerprint does not detect same-size edits in the middle
+  of a file (see docs/checkpoint.md).
+- Raw `.hevc` streams (requested earlier) stay supported as poster-only.
 
 ## v3.2.0
 

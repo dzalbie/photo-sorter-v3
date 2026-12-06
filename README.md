@@ -99,9 +99,12 @@ Open a photo folder  →  Press 1/2/3 on each photo  →  Enter (export)
 - **Photos** — JPG, PNG, WebP, GIF, HEIC/HEIF (iPhone)
   - HEIC on Windows is decoded by Windows itself (WIC). It needs the free **HEIF Image Extensions** from the Microsoft Store (iPhone photos also need **HEVC Video Extensions**). Without them the app shows "Pasang HEIF Image Extensions dari Microsoft Store" and a placeholder; you can still rate, pick and export the file
   - Date taken, camera and orientation are read from the HEIC's EXIF, or from Windows' own metadata if the EXIF can't be read
-- **Videos** — MP4, MOV, M4V, HEVC. Plays inside the viewer (Ctrl+Space play/pause, Ctrl+←/→ seek 5s); sorted into category folders like photos
-  - Thumbnails come from the Windows Explorer thumbnail. For the best frames on every codec, put [ffmpeg](https://ffmpeg.org/download.html) on your PATH or next to the app's `.exe` (optional; also used for HEIC on macOS/Linux)
-  - HEVC/H.265 playback needs Microsoft's "HEVC Video Extensions". Raw `.hevc` streams (no container) show a still frame only
+- **GIF** — animated GIFs play in the viewer; zooming/rotating shows the first frame. Thumbnails and the focus meter use the first frame
+- **Videos** — MP4, MOV, M4V (including iPhone HEVC/H.265) and raw `.hevc`. Rate, pick, undo and export them exactly like photos
+  - Plays inside the viewer with on-screen controls; `Ctrl+Space` play/pause, `Ctrl+←/→` seek 5s, `Ctrl+Shift+M` mute. Volume is remembered. See [keyboard shortcuts](docs/keyboard_shortcuts.md)
+  - Filmstrip shows a `▶` badge with the clip length. Thumbnails come from Windows Explorer's thumbnail (cached like photo thumbnails); a generic video icon is shown if Windows can't make one. [ffmpeg](https://ffmpeg.org/download.html) on PATH is an optional extra fallback
+  - HEVC/H.265 playback needs **HEVC Video Extensions** from the Microsoft Store; without it the app says "Pasang HEVC Video Extensions dari Microsoft Store" and shows a still frame. Raw `.hevc` streams (no container) always show a still frame
+  - Compare mode and the focus meter are hidden for videos. Export uses a fast fingerprint for videos (see [checkpoint](docs/checkpoint.md))
 - **EXIF display** — ISO, aperture, shutter speed, lens, camera model
 - **Compare mode** — view 2 photos side-by-side to pick the sharpest
 - **Focus meter** — auto blur detection via Laplacian variance, cached in SQLite
