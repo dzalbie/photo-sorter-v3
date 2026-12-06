@@ -3,6 +3,23 @@
 All notable changes to Photo Sorter V3 are documented here. Release
 bodies are generated from the section matching the git tag.
 
+## Unreleased
+
+Media support: sort more than camera photos.
+
+- **New photo formats**: GIF, HEIC/HEIF (iPhone). HEIC uses the Windows
+  "HEIF Image Extensions" codec (WIC), with ffmpeg as a fallback.
+- **Video**: MP4, MOV, M4V and raw HEVC. Filmstrip thumbnails come from
+  ffmpeg (optional, PATH or next to the .exe), else the Windows Explorer
+  thumbnail, else a placeholder. Videos play in the viewer
+  (Ctrl+Space play/pause, Ctrl+Left/Right seek 5s) and are rated, picked,
+  exported and trashed like photos.
+- **Performance**: image/thumbnail decoding no longer runs on the UI thread.
+- **Security**: the asset protocol used for video playback is scoped at
+  runtime to the opened folder only.
+- **CI**: pull requests build the Windows installers (.exe/.msi) and
+  attach them as workflow artifacts.
+
 ## v3.2.0
 
 The de-slop release: two-agent audit of every line, 24 tracked bugs fixed.
