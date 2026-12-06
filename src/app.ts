@@ -3,6 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invokeImageData } from './ipc';
 import { PhotoViewer } from './viewer';
+import { VideoOverlay } from './video';
 import { ImageCacheManager } from './cache';
 import { FilmstripBuilder } from './filmstrip';
 import { GamepadHandler } from './gamepad';
@@ -24,6 +25,7 @@ export type { ImageRecord } from './types';
 
 class PhotoSorterApp {
   private viewer: PhotoViewer;
+  private video: VideoOverlay;
   private cache: ImageCacheManager;
   private filmstrip: FilmstripBuilder;
   private gamepad: GamepadHandler;
@@ -46,6 +48,9 @@ class PhotoSorterApp {
 
   constructor() {
     this.viewer = new PhotoViewer('photo-canvas');
+    this.video = new VideoOverlay('video-player', 'video-badge', () => {
+      showToast('This video codec can\'t be played in-app; showing a still frame. (HEVC needs Microsoft "HEVC Video Extensions".)', 'BAD');
+    });
     this.cache = new ImageCacheManager();
     this.filmstrip = new FilmstripBuilder();
     this.settings = new SettingsModal({
@@ -238,6 +243,7 @@ class PhotoSorterApp {
   }
 
   private async displayMainImage(path: string) {
+    this.video.update(this.isCompareMode ? null : path);
     try {
       const cached = this.cache.getFromCache(path);
       if (cached) {
@@ -325,6 +331,7 @@ class PhotoSorterApp {
     const confirmDelete = await showCustomDialog('Move to Trash', 'Permanently move this photo to the system Trash?', true);
     if (!confirmDelete) return;
     try {
+      this.video.hide(); // release the file handle so Windows can move it
       const deletedPath = await invoke<string | null>('delete_current_image');
       if (deletedPath) {
         showToast('Photo moved to Trash', 'BAD');
@@ -354,6 +361,7 @@ class PhotoSorterApp {
     if (!await showCustomDialog('Finish Sorting', 'Are you sure you want to finish sorting? This will move all rated photos to their category folders.', true)) return;
     try {
       showProgressIndicator(true);
+      this.video.hide(); // an open video can't be moved on Windows
       const [movedCount, summary] = await invoke<[number, Record<string, number>]>('finish_sorting');
       const summaryParts = Object.entries(summary).map(([folder, count]) => `${folder}: ${count}`);
       const msg = `Export finished!\nMoved: ${movedCount} photos.\n\n${summaryParts.join(' | ')}`;
@@ -440,8 +448,10 @@ class PhotoSorterApp {
     if (this.isCompareMode) {
       this.isCompareMode = false; this.compareIndex = -1;
       this.viewer.toggleCompare(false);
+      this.video.update(this.imagePaths[this.currentIndex] ?? null);
     } else {
       this.isCompareMode = true;
+      this.video.hide();
       this.viewer.toggleCompare(true);
       await this.navigateCompare(1);
     }
@@ -464,6 +474,7 @@ class PhotoSorterApp {
 
   private returnToMenu() {
     this.rootFolder = ''; this.imagePaths = []; this.currentIndex = -1;
+    this.video.hide();
     this.cache.clear();
     document.getElementById('workspace-screen')?.classList.remove('active');
     document.getElementById('menu-screen')?.classList.add('active');
@@ -501,6 +512,14 @@ class PhotoSorterApp {
       if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) { e.preventDefault(); this.viewer.zoomIn(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key === '-') { e.preventDefault(); this.viewer.zoomOut(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key === '0') { e.preventDefault(); this.viewer.resetZoom(); return; }
+
+      // Video playback binds are global and non-customizable:
+      // Ctrl+Space play/pause, Ctrl+Left/Right seek 5s.
+      if (this.video.isActive() && (e.ctrlKey || e.metaKey)) {
+        if (e.key === ' ') { e.preventDefault(); this.video.togglePlay(); return; }
+        if (e.key === 'ArrowLeft') { e.preventDefault(); this.video.seekBy(-5); return; }
+        if (e.key === 'ArrowRight') { e.preventDefault(); this.video.seekBy(5); return; }
+      }
 
       // Star rating binds (Ctrl/Cmd+1-5) are global and non-customizable
       if ((e.ctrlKey || e.metaKey) && e.key >= '1' && e.key <= '5') {

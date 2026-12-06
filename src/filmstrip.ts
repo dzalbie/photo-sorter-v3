@@ -171,6 +171,8 @@ export class FilmstripBuilder {
       }
     } catch (err) {
       console.error('Thumbnail load failed:', err);
+      const placeholder = thumbItem.querySelector('.thumb-img-wrapper .empty-text');
+      if (placeholder) placeholder.textContent = 'no preview';
     }
 
     try {

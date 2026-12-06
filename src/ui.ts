@@ -3,6 +3,7 @@
 // No app state lives here — everything is passed in.
 
 import { RAW_EXTENSIONS } from './constants';
+import { HEIF_EXTENSIONS, VIDEO_EXTENSIONS } from './video';
 import type { CategoryRecord, HudItemRecord, ImageRecord, ProjectStats } from './types';
 
 // --- Cross-platform helpers ---
@@ -267,9 +268,13 @@ export function renderMetadataInfo(img: ImageRecord, ctx: MetadataContext) {
   document.getElementById('info-filename')!.textContent = img.filename;
   const ext = img.filename.split('.').pop()?.toUpperCase() || 'UNKNOWN';
   const isRaw = RAW_EXTENSIONS.includes(ext);
-  document.getElementById('info-type')!.textContent = `${ext} ${isRaw ? '(RAW)' : ''}`;
+  const isVideo = VIDEO_EXTENSIONS.includes(ext);
+  const kind = isRaw ? '(RAW)' : isVideo ? '(VIDEO)' : HEIF_EXTENSIONS.includes(ext) ? '(HEIF)' : '';
+  document.getElementById('info-type')!.textContent = `${ext} ${kind}`;
   const exifLabel = document.getElementById('info-exif')!;
-  if (img.camera_model) {
+  if (isVideo) {
+    exifLabel.textContent = 'Video · Ctrl+Space play/pause · Ctrl+←/→ seek';
+  } else if (img.camera_model) {
     const parts: string[] = [img.camera_model];
     if (img.iso) parts.push(`ISO ${img.iso}`);
     if (img.aperture) parts.push(`f/${img.aperture}`);
