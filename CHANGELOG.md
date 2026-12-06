@@ -7,8 +7,14 @@ bodies are generated from the section matching the git tag.
 
 Media support: sort more than camera photos.
 
-- **New photo formats**: GIF, HEIC/HEIF (iPhone). HEIC uses the Windows
-  "HEIF Image Extensions" codec (WIC), with ffmpeg as a fallback.
+- **New photo formats**: GIF, HEIC/HEIF (iPhone).
+- **HEIC on Windows**: decoded through WIC ("HEIF Image Extensions" from the
+  Microsoft Store) and converted to JPEG like RAW previews, so zoom, compare
+  and the focus meter work. Date, camera, ISO and orientation come from the
+  HEIC's EXIF, falling back to Windows metadata. If the codec is missing the
+  viewer shows "Pasang HEIF Image Extensions dari Microsoft Store" with a
+  placeholder; rating, pick and export still work, and placeholder
+  thumbnails are not cached so real ones appear once the codec is installed.
 - **Video**: MP4, MOV, M4V and raw HEVC. Filmstrip thumbnails come from
   ffmpeg (optional, PATH or next to the .exe), else the Windows Explorer
   thumbnail, else a placeholder. Videos play in the viewer

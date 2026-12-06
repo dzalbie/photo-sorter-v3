@@ -96,7 +96,9 @@ Open a photo folder  →  Press 1/2/3 on each photo  →  Enter (export)
 
 - **Keyboard-first** — no mouse needed
 - **RAW support** — NEF, CR2, CR3, ARW, DNG, ORF, RW2, PEF. Uses embedded JPEG preview for speed
-- **Photos** — JPG, PNG, WebP, GIF, HEIC/HEIF (iPhone). HEIC uses the Windows "HEIF Image Extensions" codec (built into most Windows 10/11 installs)
+- **Photos** — JPG, PNG, WebP, GIF, HEIC/HEIF (iPhone)
+  - HEIC on Windows is decoded by Windows itself (WIC). It needs the free **HEIF Image Extensions** from the Microsoft Store (iPhone photos also need **HEVC Video Extensions**). Without them the app shows "Pasang HEIF Image Extensions dari Microsoft Store" and a placeholder; you can still rate, pick and export the file
+  - Date taken, camera and orientation are read from the HEIC's EXIF, or from Windows' own metadata if the EXIF can't be read
 - **Videos** — MP4, MOV, M4V, HEVC. Plays inside the viewer (Ctrl+Space play/pause, Ctrl+←/→ seek 5s); sorted into category folders like photos
   - Thumbnails come from the Windows Explorer thumbnail. For the best frames on every codec, put [ffmpeg](https://ffmpeg.org/download.html) on your PATH or next to the app's `.exe` (optional; also used for HEIC on macOS/Linux)
   - HEVC/H.265 playback needs Microsoft's "HEVC Video Extensions". Raw `.hevc` streams (no container) show a still frame only

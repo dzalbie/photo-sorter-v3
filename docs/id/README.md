@@ -88,7 +88,9 @@ Foto bakal otomatis ke-sortir ke dalam folder:
 
 - **Keyboard-first** — nggak perlu mouse sama sekali.
 - **RAW support** — NEF, CR2, CR3, ARW, DNG, ORF, RW2, PEF. Pake preview biar cepet.
-- **Foto** — JPG, PNG, WebP, GIF, HEIC/HEIF (iPhone). HEIC pake codec Windows "HEIF Image Extensions" (udah bawaan di kebanyakan Windows 10/11)
+- **Foto** — JPG, PNG, WebP, GIF, HEIC/HEIF (iPhone)
+  - HEIC di Windows dibuka langsung sama Windows (WIC). Butuh **HEIF Image Extensions** gratis dari Microsoft Store (foto iPhone juga butuh **HEVC Video Extensions**). Kalau belum terpasang, aplikasi nampilin "Pasang HEIF Image Extensions dari Microsoft Store" plus gambar pengganti; file-nya tetap bisa di-rating, di-pick, dan di-export
+  - Tanggal foto, kamera, dan orientasi diambil dari EXIF HEIC, atau dari metadata Windows kalau EXIF-nya nggak kebaca
 - **Video** — MP4, MOV, M4V, HEVC. Bisa diputar langsung di viewer (Ctrl+Space play/pause, Ctrl+←/→ maju/mundur 5 detik), di-sort ke folder kategori sama kayak foto
   - Thumbnail diambil dari thumbnail Windows Explorer. Biar frame-nya paling bagus di semua codec, taruh [ffmpeg](https://ffmpeg.org/download.html) di PATH atau di sebelah `.exe` aplikasi (opsional; juga dipake buat HEIC di macOS/Linux)
   - Putar video HEVC/H.265 butuh "HEVC Video Extensions" dari Microsoft. File `.hevc` mentah (tanpa container) cuma nampilin gambar diam
