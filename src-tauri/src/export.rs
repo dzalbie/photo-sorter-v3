@@ -87,6 +87,29 @@ fn matches_fingerprint(path: &Path, recorded: &str) -> bool {
     }
 }
 
+/// Move `src` to `dst`: rename, else copy + delete (cross-volume). Windows
+/// refuses to move a file that another handle still has open (a video the
+/// viewer was just playing, an antivirus scan), so retry briefly before
+/// giving up. A half-done copy is removed so nothing is duplicated.
+fn move_file(src: &Path, dst: &Path) -> bool {
+    const ATTEMPTS: u32 = 5;
+    for attempt in 0..ATTEMPTS {
+        if fs::rename(src, dst).is_ok() {
+            return true;
+        }
+        // `dst` never existed before (see unique_target), so removing it
+        // after a failed or partial copy can't destroy anything else.
+        match fs::copy(src, dst) {
+            Ok(_) if fs::remove_file(src).is_ok() => return true,
+            _ => { let _ = fs::remove_file(dst); }
+        }
+        if attempt + 1 < ATTEMPTS {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    false
+}
+
 /// If the export target already exists, pick "name (1).ext", "name (2).ext"...
 /// Never overwrite an existing file: the whole point of the checkpoint is
 /// that export is reversible, and clobbering destroys unrelated data.
@@ -248,9 +271,7 @@ impl AppState {
             let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             let sha1 = fingerprint(path); // before the move, while the source is in place
             let target_path = unique_target(target_path);
-            let move_ok = fs::rename(path, &target_path).is_ok()
-                || (fs::copy(path, &target_path).is_ok() && fs::remove_file(path).is_ok());
-            if !move_ok { let _ = fs::remove_file(&target_path); }
+            let move_ok = move_file(path, &target_path);
             if move_ok {
                 moved_count += 1;
                 *summary.entry(folder_name.clone()).or_insert(0) += 1;
@@ -322,6 +343,21 @@ mod tests {
         bytes.push(0); // size change
         fs::write(&p, &bytes).unwrap();
         assert!(!matches_fingerprint(&p, &original));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn move_file_moves_and_never_leaves_a_copy_on_failure() {
+        let (_state, root) = project_with_files(&[("m.mov", b"MOVIE")]);
+        let src = root.join("m.mov");
+        let dst = root.join("GOOD_m.mov");
+        assert!(move_file(&src, &dst));
+        assert!(!src.exists());
+        assert_eq!(read(&dst), b"MOVIE");
+        // Missing source: fails without creating the target.
+        let ghost_dst = root.join("ghost_out.mov");
+        assert!(!move_file(&root.join("ghost.mov"), &ghost_dst));
+        assert!(!ghost_dst.exists());
         cleanup(&root);
     }
 
