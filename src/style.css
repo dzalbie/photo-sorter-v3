@@ -581,7 +581,7 @@ input, button {
   outline: none;
 }
 
-#video-badge {
+#video-badge, #media-notice {
   position: absolute;
   left: 50%;
   bottom: 16px;

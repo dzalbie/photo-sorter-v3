@@ -4,6 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invokeImageData } from './ipc';
 import { PhotoViewer } from './viewer';
 import { VideoOverlay } from './video';
+import { MediaNotice, heifPlaceholderImage, isHeifCodecMissing } from './heif';
 import { ImageCacheManager } from './cache';
 import { FilmstripBuilder } from './filmstrip';
 import { GamepadHandler } from './gamepad';
@@ -26,6 +27,8 @@ export type { ImageRecord } from './types';
 class PhotoSorterApp {
   private viewer: PhotoViewer;
   private video: VideoOverlay;
+  private notice = new MediaNotice('media-notice');
+  private heifToastShown = false;
   private cache: ImageCacheManager;
   private filmstrip: FilmstripBuilder;
   private gamepad: GamepadHandler;
@@ -244,6 +247,7 @@ class PhotoSorterApp {
 
   private async displayMainImage(path: string) {
     this.video.update(this.isCompareMode ? null : path);
+    this.notice.hide();
     try {
       const cached = this.cache.getFromCache(path);
       if (cached) {
@@ -264,7 +268,28 @@ class PhotoSorterApp {
         this.cache.loadFullResolution(path, this.viewer, this.currentIndex, this.imagePaths);
       };
       img.src = url;
-    } catch (err) { console.error('Failed to render image: ', err); }
+    } catch (err) {
+      if (isHeifCodecMissing(err)) {
+        await this.showHeifPlaceholder(path, String(err));
+        return;
+      }
+      console.error('Failed to render image: ', err);
+    }
+  }
+
+  // HEIC without the Windows codec: show a stand-in card and tell the user
+  // how to fix it. Rating, picking and export keep working on the file.
+  private async showHeifPlaceholder(path: string, message: string) {
+    const img = await heifPlaceholderImage();
+    if (this.imagePaths[this.currentIndex] !== path) return; // user moved on
+    const meta = await invoke<ImageRecord | null>('get_image_metadata_info', { path });
+    this.viewer.setImage(img, 0);
+    this.viewer.setOverlays((meta?.pick || 0) === 1, meta?.star_rating || 0);
+    this.notice.show(message);
+    if (!this.heifToastShown) {
+      this.heifToastShown = true;
+      showToast(message, 'BAD');
+    }
   }
 
   private async rateCurrent(category: string, flashColor: string) {
