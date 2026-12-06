@@ -106,16 +106,30 @@ pub fn heif_decoder_installed() -> bool {
 }
 
 fn decode_video_frame(path: &Path, max_dim: Option<u32>) -> Option<DynamicImage> {
-    if let Some(img) = ffmpeg_frame(path, max_dim, true) {
-        return Some(img);
-    }
+    // Windows: the Shell thumbnail (same frame Explorer shows; covers HEVC
+    // when "HEVC Video Extensions" is installed). ffmpeg is an optional
+    // fallback for codecs Windows can't thumbnail.
     #[cfg(windows)]
     {
         if let Some(img) = win::shell_thumbnail(path, max_dim.unwrap_or(1920)) {
             return Some(img);
         }
     }
-    None
+    ffmpeg_frame(path, max_dim, true)
+}
+
+/// Video length in seconds from Windows metadata (System.Media.Duration).
+/// Other platforms: unknown.
+pub fn video_duration_secs<P: AsRef<Path>>(path: P) -> Option<f64> {
+    #[cfg(windows)]
+    {
+        win::media_duration_secs(path.as_ref())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -279,11 +293,12 @@ mod win {
     use windows::Win32::Foundation::{FILETIME, GENERIC_READ, SIZE};
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Storage::EnhancedStorage::{
-        PKEY_Photo_CameraModel, PKEY_Photo_DateTaken, PKEY_Photo_ISOSpeed, PKEY_Photo_Orientation,
+        PKEY_Media_Duration, PKEY_Photo_CameraModel, PKEY_Photo_DateTaken, PKEY_Photo_ISOSpeed,
+        PKEY_Photo_Orientation,
     };
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::Com::StructuredStorage::{
-        PropVariantToFileTime, PropVariantToStringAlloc, PropVariantToUInt32,
+        PropVariantToFileTime, PropVariantToStringAlloc, PropVariantToUInt32, PropVariantToUInt64,
     };
     use windows::Win32::System::Variant::PSTF_UTC;
     use windows::Win32::UI::Shell::PropertiesSystem::{
@@ -437,6 +452,22 @@ mod win {
             iso: prop_u32(&store, &PKEY_Photo_ISOSpeed).map(|v| v as i32).filter(|v| *v > 0),
         };
         if meta == super::ShellPhotoMeta::default() { None } else { Some(meta) }
+    }
+
+    /// System.Media.Duration is in 100 ns units.
+    pub fn media_duration_secs(path: &Path) -> Option<f64> {
+        let _com = ComGuard::new();
+        let w = wide(path);
+        unsafe {
+            let store: IPropertyStore =
+                SHGetPropertyStoreFromParsingName(PCWSTR(w.as_ptr()), None, GPS_DEFAULT).ok()?;
+            let pv = store.GetValue(&PKEY_Media_Duration).ok()?;
+            if pv.is_empty() {
+                return None;
+            }
+            let ticks = PropVariantToUInt64(&pv).ok()?;
+            (ticks > 0).then(|| ticks as f64 / 10_000_000.0)
+        }
     }
 
     /// The thumbnail Explorer would show (works for MP4/MOV, and HEVC/HEIC

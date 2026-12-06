@@ -221,6 +221,16 @@ async fn get_image_metadata_info(state: State<'_, AppState>, path: String) -> Ap
         Some(r) => r,
         None => return Ok(None),
     };
+    if record.media_type == "video" {
+        let p = path.clone();
+        record.duration_secs = tauri::async_runtime::spawn_blocking(move || {
+            photo_sorter_v3::media::video_duration_secs(&p)
+        })
+        .await
+        .ok()
+        .flatten();
+        return Ok(Some(record));
+    }
     if record.camera_model.is_none() {
         // Runs on the async runtime, off the IPC/UI thread (KB bug #8:
         // extraction used to block the sync IPC path here while a duplicate

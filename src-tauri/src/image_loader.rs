@@ -257,8 +257,13 @@ pub fn generate_thumbnail<P: AsRef<Path>>(file_path: P, target_height: u32) -> O
     };
         
     let scaled = img.resize_to_fill(target_height * 3 / 2, target_height, image::imageops::FilterType::Triangle);
-    // A placeholder has no focus to measure: 0 hides the focus bar.
-    let blur_score = if is_placeholder { 0.0 } else { calculate_focus_score(&scaled) };
+    // Placeholders have no focus to measure and the focus meter is hidden
+    // for videos: 0 hides the filmstrip focus bar.
+    let blur_score = if is_placeholder || constants::is_video(&file_path) {
+        0.0
+    } else {
+        calculate_focus_score(&scaled)
+    };
     
     Some(Thumbnail { jpeg: encode_jpeg(&scaled)?, blur_score, is_placeholder })
 }

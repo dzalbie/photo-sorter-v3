@@ -43,9 +43,31 @@ pub fn is_video<P: AsRef<std::path::Path>>(path: P) -> bool {
     VIDEO_EXTENSIONS.contains(&ext_of(path.as_ref()).as_str())
 }
 
+/// Media kind sent to the frontend with every record: "video" or "image".
+pub fn media_type<P: AsRef<std::path::Path>>(path: P) -> &'static str {
+    if is_video(path) { "video" } else { "image" }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_type_tags_videos_and_images() {
+        for p in ["a.mp4", "B.MOV", "c.m4v", "d.hevc"] {
+            assert_eq!(media_type(p), "video", "{p}");
+        }
+        for p in ["a.gif", "b.GIF", "c.heic", "d.jpg", "e.png", "f.nef"] {
+            assert_eq!(media_type(p), "image", "{p}");
+        }
+    }
+
+    #[test]
+    fn gif_and_video_extensions_are_scanned() {
+        for ext in ["gif", "mp4", "mov", "m4v"] {
+            assert!(SUPPORTED_EXTENSIONS.contains(&ext), "{ext}");
+        }
+    }
 
     #[test]
     fn classifies_media_case_insensitively() {

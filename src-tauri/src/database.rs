@@ -104,6 +104,12 @@ pub struct ImageRecord {
     pub date_taken: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// "image" | "video", derived from the extension (not a DB column).
+    #[serde(default)]
+    pub media_type: String,
+    /// Video length in seconds when Windows metadata has it (not a DB column).
+    #[serde(default)]
+    pub duration_secs: Option<f64>,
 }
 
 /// Explicit column list + named mapping: positional row.get(0..21) silently
@@ -113,10 +119,13 @@ rotation, blur_score, star_rating, iso, aperture, shutter_speed, \
 focal_length, lens, camera_model, date_taken, created_at, updated_at";
 
 fn map_image_row(row: &rusqlite::Row) -> Result<ImageRecord> {
+    let path: String = row.get("path")?;
     Ok(ImageRecord {
+        media_type: crate::constants::media_type(&path).to_string(),
+        duration_secs: None,
         id: row.get("id")?,
         project_id: row.get("project_id")?,
-        path: row.get("path")?,
+        path,
         filename: row.get("filename")?,
         rating: row.get("rating")?,
         pick: row.get("pick")?,
