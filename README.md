@@ -96,6 +96,10 @@ Open a photo folder  →  Press 1/2/3 on each photo  →  Enter (export)
 
 - **Keyboard-first** — no mouse needed
 - **RAW support** — NEF, CR2, CR3, ARW, DNG, ORF, RW2, PEF. Uses embedded JPEG preview for speed
+- **Photos** — JPG, PNG, WebP, GIF, HEIC/HEIF (iPhone). HEIC uses the Windows "HEIF Image Extensions" codec (built into most Windows 10/11 installs)
+- **Videos** — MP4, MOV, M4V, HEVC. Plays inside the viewer (Ctrl+Space play/pause, Ctrl+←/→ seek 5s); sorted into category folders like photos
+  - Thumbnails come from the Windows Explorer thumbnail. For the best frames on every codec, put [ffmpeg](https://ffmpeg.org/download.html) on your PATH or next to the app's `.exe` (optional; also used for HEIC on macOS/Linux)
+  - HEVC/H.265 playback needs Microsoft's "HEVC Video Extensions". Raw `.hevc` streams (no container) show a still frame only
 - **EXIF display** — ISO, aperture, shutter speed, lens, camera model
 - **Compare mode** — view 2 photos side-by-side to pick the sharpest
 - **Focus meter** — auto blur detection via Laplacian variance, cached in SQLite
@@ -143,6 +147,7 @@ photo-sorter-v3/
 │   │   ├── main.rs         ← Tauri IPC commands
 │   │   ├── database.rs     ← SQLite + thumbnail cache
 │   │   ├── image_loader.rs ← RAW decode + resize + blur score
+│   │   ├── media.rs        ← HEIC + video frames (WIC / Shell / ffmpeg)
 │   │   ├── exif.rs         ← EXIF extraction
 │   │   └── state.rs        ← AppState, ImageCache (LRU), filter, export
 │   ├── Cargo.toml
