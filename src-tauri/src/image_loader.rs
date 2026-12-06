@@ -59,6 +59,17 @@ fn encode_jpeg(img: &DynamicImage) -> Option<Vec<u8>> {
     Some(jpeg_bytes)
 }
 
+/// Previews: a video without a decodable frame still gets a placeholder
+/// card (it plays in the viewer anyway); a HEIF still without a codec
+/// returns `None` so the caller can tell the user to install the extension.
+fn special_or_placeholder<P: AsRef<Path>>(path: P, special: media::Special) -> Option<DynamicImage> {
+    match special {
+        media::Special::Frame(img) => Some(img),
+        media::Special::Unavailable if constants::is_video(&path) => Some(media::video_placeholder()),
+        media::Special::Unavailable => None,
+    }
+}
+
 /// Loads and resizes an image to fit a viewport box (e.g. 1920x1080).
 /// HEIC/HEIF and video files are decoded via [`crate::media`] (a video
 /// yields one representative frame).
@@ -66,7 +77,8 @@ pub fn load_and_scale_image<P: AsRef<Path>>(file_path: P, max_dim: u32) -> Optio
     let is_raw = constants::is_raw(&file_path);
     let format = "image/jpeg";
 
-    if let Some(img) = media::decode_special(&file_path, Some(max_dim)) {
+    if let Some(special) = media::decode_special(&file_path, Some(max_dim)) {
+        let img = special_or_placeholder(&file_path, special)?;
         let img = if img.width() > max_dim || img.height() > max_dim {
             img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
         } else {
@@ -127,7 +139,8 @@ pub fn load_and_scale_image<P: AsRef<Path>>(file_path: P, max_dim: u32) -> Optio
 pub fn load_image_unscaled<P: AsRef<Path>>(file_path: P) -> Option<DecodedImage> {
     let is_raw = constants::is_raw(&file_path);
 
-    if let Some(img) = media::decode_special(&file_path, None) {
+    if let Some(special) = media::decode_special(&file_path, None) {
+        let img = special_or_placeholder(&file_path, special)?;
         let (w, h) = img.dimensions();
         return Some(DecodedImage { bytes: encode_jpeg(&img)?, format: "image/jpeg", width: w, height: h });
     }
@@ -213,27 +226,41 @@ pub fn calculate_focus_score(img: &DynamicImage) -> f64 {
     variance
 }
 
-/// Generates a thumbnail JPEG and returns it along with the focus score.
-pub fn generate_thumbnail<P: AsRef<Path>>(file_path: P, target_height: u32) -> Option<(Vec<u8>, f64)> {
+/// A filmstrip thumbnail. `is_placeholder` marks a stand-in card (codec
+/// missing, no ffmpeg): it must not be cached, so the real thumbnail
+/// appears once the codec is installed.
+#[derive(Debug, Clone)]
+pub struct Thumbnail {
+    pub jpeg: Vec<u8>,
+    pub blur_score: f64,
+    pub is_placeholder: bool,
+}
+
+/// Generates a thumbnail JPEG along with the focus score.
+pub fn generate_thumbnail<P: AsRef<Path>>(file_path: P, target_height: u32) -> Option<Thumbnail> {
     let is_raw = constants::is_raw(&file_path);
 
-    let img = if let Some(img) = media::decode_special(&file_path, Some(target_height * 4)) {
-        img
-    } else {
-        let img_bytes = if is_raw {
-            extract_raw_preview(&file_path)?
-        } else {
-            std::fs::read(&file_path).ok()?
-        };
-        ImageReader::new(std::io::Cursor::new(&img_bytes))
-            .with_guessed_format().ok()?
-            .decode().ok()?
+    let (img, is_placeholder) = match media::decode_special(&file_path, Some(target_height * 4)) {
+        Some(media::Special::Frame(img)) => (img, false),
+        Some(media::Special::Unavailable) => (media::placeholder_for(&file_path), true),
+        None => {
+            let img_bytes = if is_raw {
+                extract_raw_preview(&file_path)?
+            } else {
+                std::fs::read(&file_path).ok()?
+            };
+            let img = ImageReader::new(std::io::Cursor::new(&img_bytes))
+                .with_guessed_format().ok()?
+                .decode().ok()?;
+            (img, false)
+        }
     };
         
     let scaled = img.resize_to_fill(target_height * 3 / 2, target_height, image::imageops::FilterType::Triangle);
-    let blur_score = calculate_focus_score(&scaled);
+    // A placeholder has no focus to measure: 0 hides the focus bar.
+    let blur_score = if is_placeholder { 0.0 } else { calculate_focus_score(&scaled) };
     
-    Some((encode_jpeg(&scaled)?, blur_score))
+    Some(Thumbnail { jpeg: encode_jpeg(&scaled)?, blur_score, is_placeholder })
 }
 
 /// Wire format for `get_thumbnail_data` raw IPC responses:
@@ -260,6 +287,46 @@ pub fn decode_thumb_response(buf: &[u8]) -> Option<(f64, &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)
+    }
+
+    #[test]
+    fn heic_thumbnail_is_real_or_uncached_placeholder() {
+        let t = generate_thumbnail(fixture("sample.heic"), 120).expect("HEIC always yields a thumbnail");
+        assert_eq!(&t.jpeg[..2], &[0xFF, 0xD8], "thumbnail must be JPEG");
+        if t.is_placeholder {
+            assert_eq!(t.blur_score, 0.0);
+        }
+        if cfg!(windows) && media::heif_decoder_installed() {
+            assert!(!t.is_placeholder, "codec installed but HEIC fell back to placeholder");
+        }
+    }
+
+    #[test]
+    fn heic_preview_is_jpeg_or_signals_missing_codec() {
+        match load_and_scale_image(fixture("sample.heic"), 1920) {
+            Some(d) => {
+                assert_eq!(&d.bytes[..2], &[0xFF, 0xD8]);
+                assert_eq!(d.width.max(d.height), 96);
+            }
+            // None => main.rs answers with media::HEIF_CODEC_MISSING.
+            None => assert!(!(cfg!(windows) && media::heif_decoder_installed() && is_decodable_here())),
+        }
+    }
+
+    fn is_decodable_here() -> bool {
+        matches!(media::decode_special(fixture("sample.heic"), None), Some(media::Special::Frame(_)))
+    }
+
+    #[test]
+    fn missing_video_preview_falls_back_to_placeholder_card() {
+        let d = load_and_scale_image("/definitely/not/here.mp4", 1920).unwrap();
+        assert_eq!((d.width, d.height), (640, 360));
+        let t = generate_thumbnail("/definitely/not/here.mov", 120).unwrap();
+        assert!(t.is_placeholder);
+    }
 
     #[test]
     fn thumb_response_roundtrip() {

@@ -18,37 +18,91 @@ use image::{DynamicImage, ImageReader, Rgb, RgbImage};
 
 use crate::constants::{is_heif, is_video};
 
-/// Returns a decoded frame for HEIF stills and videos, `None` for every
-/// other file type (those go through the regular `image` crate path).
+/// Shown (and returned as the preview error) when a HEIC/HEIF still cannot
+/// be decoded on Windows: the codec ships as a Store extension.
+#[cfg(windows)]
+pub const HEIF_CODEC_MISSING: &str = "Pasang HEIF Image Extensions dari Microsoft Store";
+#[cfg(not(windows))]
+pub const HEIF_CODEC_MISSING: &str = "HEIC/HEIF preview needs ffmpeg 7.1+ on PATH";
+
+/// Result of [`decode_special`] for a file type this module handles.
+pub enum Special {
+    /// A decoded still / representative video frame.
+    Frame(DynamicImage),
+    /// The type is ours but no decoder could read it (missing codec,
+    /// no ffmpeg, corrupt file). Callers fall back to a placeholder.
+    Unavailable,
+}
+
+/// Decodes HEIF stills and video frames. Returns `None` for every other
+/// file type (those go through the regular `image` crate path).
 /// `max_dim` lets ffmpeg/Windows scale down while decoding.
-pub fn decode_special<P: AsRef<Path>>(path: P, max_dim: Option<u32>) -> Option<DynamicImage> {
+pub fn decode_special<P: AsRef<Path>>(path: P, max_dim: Option<u32>) -> Option<Special> {
     let path = path.as_ref();
-    if is_heif(path) {
-        return decode_heif(path, max_dim);
-    }
-    if is_video(path) {
-        return Some(decode_video_frame(path, max_dim).unwrap_or_else(video_placeholder));
-    }
-    None
+    let frame = if is_heif(path) {
+        decode_heif(path, max_dim)
+    } else if is_video(path) {
+        decode_video_frame(path, max_dim)
+    } else {
+        return None;
+    };
+    Some(frame.map_or(Special::Unavailable, Special::Frame))
+}
+
+/// Placeholder for a file of a type handled here that could not be decoded.
+pub fn placeholder_for<P: AsRef<Path>>(path: P) -> DynamicImage {
+    if is_video(path) { video_placeholder() } else { photo_placeholder() }
 }
 
 fn decode_heif(path: &Path, max_dim: Option<u32>) -> Option<DynamicImage> {
     #[cfg(windows)]
     {
-        if let Some(img) = win::wic_decode(path) {
-            return Some(img);
-        }
+        // WIC decodes at full size; the caller scales. The Shell thumbnail is
+        // not used for HEIF: it needs the same codec, and on failure it would
+        // hand back a generic icon instead of the photo.
+        let _ = max_dim;
+        win::wic_decode(path)
     }
-    if let Some(img) = ffmpeg_frame(path, max_dim, false) {
-        return Some(img);
+    #[cfg(not(windows))]
+    {
+        ffmpeg_frame(path, max_dim, false)
     }
+}
+
+/// Camera metadata from the Windows property system (backed by the WIC
+/// metadata handlers). Used when the EXIF parser can't read a file.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ShellPhotoMeta {
+    pub camera_model: Option<String>,
+    /// "YYYY-MM-DDTHH:MM:SS" (UTC as stored by Windows).
+    pub date_taken: Option<String>,
+    /// EXIF orientation code (1..=8).
+    pub orientation: Option<i32>,
+    pub iso: Option<i32>,
+}
+
+pub fn shell_photo_metadata<P: AsRef<Path>>(path: P) -> Option<ShellPhotoMeta> {
     #[cfg(windows)]
     {
-        if let Some(img) = win::shell_thumbnail(path, max_dim.unwrap_or(1920)) {
-            return Some(img);
-        }
+        win::shell_metadata(path.as_ref())
     }
-    None
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// True when Windows can decode HEIF stills (exposed for diagnostics/tests).
+pub fn heif_decoder_installed() -> bool {
+    #[cfg(windows)]
+    {
+        win::heif_decoder_installed()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 fn decode_video_frame(path: &Path, max_dim: Option<u32>) -> Option<DynamicImage> {
@@ -158,7 +212,6 @@ fn ffmpeg_frame(path: &Path, max_dim: Option<u32>, is_video: bool) -> Option<Dyn
 pub fn video_placeholder() -> DynamicImage {
     let (w, h) = (640u32, 360u32);
     let mut img = RgbImage::from_pixel(w, h, Rgb([24, 24, 32]));
-    // Circle + triangle centered.
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     let r = 70.0f32;
     for y in 0..h {
@@ -168,7 +221,7 @@ pub fn video_placeholder() -> DynamicImage {
             if dx * dx + dy * dy <= r * r {
                 img.put_pixel(x, y, Rgb([56, 56, 72]));
             }
-            // Triangle pointing right: x in [cx-25, cx+35], |dy| <= (cx+35-x)*0.58
+            // Triangle pointing right.
             let tx = x as f32;
             if tx >= cx - 25.0 && tx <= cx + 35.0 && dy.abs() <= (cx + 35.0 - tx) * 0.58 {
                 img.put_pixel(x, y, Rgb([220, 220, 230]));
@@ -176,6 +229,40 @@ pub fn video_placeholder() -> DynamicImage {
         }
     }
     DynamicImage::ImageRgb8(img)
+}
+
+/// A dark 3:2 card with a framed "mountain" glyph, used for photos whose
+/// codec is missing (HEIC without the Store extension). The file can still
+/// be rated, picked and exported.
+pub fn photo_placeholder() -> DynamicImage {
+    let (w, h) = (600u32, 400u32);
+    let mut img = RgbImage::from_pixel(w, h, Rgb([24, 24, 32]));
+    let (fx0, fy0, fx1, fy1) = (200i32, 120i32, 400i32, 280i32);
+    let fg = Rgb([200, 200, 214]);
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let inside = x >= fx0 && x <= fx1 && y >= fy0 && y <= fy1;
+            let border = inside && (x - fx0 < 6 || fx1 - x < 6 || y - fy0 < 6 || fy1 - y < 6);
+            // Mountain: triangle with apex (270,170), base y=274 from 210 to 330.
+            let mountain = (170..=274).contains(&y) && (x - 270).abs() <= (y - 170) * 60 / 104;
+            // Sun.
+            let sun = (x - 350) * (x - 350) + (y - 165) * (y - 165) <= 16 * 16;
+            if border || (inside && (mountain || sun)) {
+                img.put_pixel(x as u32, y as u32, fg);
+            }
+        }
+    }
+    DynamicImage::ImageRgb8(img)
+}
+
+/// Windows FILETIME (100ns ticks since 1601-01-01 UTC) to the local-time
+/// "YYYY-MM-DDTHH:MM:SS" string the EXIF path produces.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn filetime_to_local_iso(ticks: u64) -> Option<String> {
+    const EPOCH_DIFF_SECS: i64 = 11_644_473_600;
+    let secs = (ticks / 10_000_000) as i64 - EPOCH_DIFF_SECS;
+    let utc = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)?;
+    Some(utc.with_timezone(&chrono::Local).format("%Y-%m-%dT%H:%M:%S").to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -189,13 +276,25 @@ mod win {
     use std::path::Path;
     use image::{DynamicImage, RgbaImage};
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{GENERIC_READ, SIZE};
+    use windows::Win32::Foundation::{FILETIME, GENERIC_READ, SIZE};
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::Storage::EnhancedStorage::{
+        PKEY_Photo_CameraModel, PKEY_Photo_DateTaken, PKEY_Photo_ISOSpeed, PKEY_Photo_Orientation,
+    };
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::System::Com::StructuredStorage::{
+        PropVariantToFileTime, PropVariantToStringAlloc, PropVariantToUInt32,
+    };
+    use windows::Win32::System::Variant::PSTF_UTC;
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        IPropertyStore, SHGetPropertyStoreFromParsingName, GPS_DEFAULT,
+    };
     use windows::Win32::Graphics::Gdi::{
         DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
     };
     use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory,
+        CLSID_WICImagingFactory, GUID_ContainerFormatHeif, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory,
         WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
     };
     use windows::Win32::System::Com::{
@@ -270,6 +369,76 @@ mod win {
         }
     }
 
+    /// Whether a WIC decoder for the HEIF container is registered (the
+    /// "HEIF Image Extensions" Store package).
+    pub fn heif_decoder_installed() -> bool {
+        let _com = ComGuard::new();
+        unsafe {
+            let Ok(factory) = CoCreateInstance::<_, IWICImagingFactory>(
+                &CLSID_WICImagingFactory,
+                None,
+                CLSCTX_INPROC_SERVER,
+            ) else {
+                return false;
+            };
+            factory.CreateDecoder(&GUID_ContainerFormatHeif, std::ptr::null()).is_ok()
+        }
+    }
+
+    fn prop_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
+        unsafe {
+            let pv = store.GetValue(key).ok()?;
+            if pv.is_empty() {
+                return None;
+            }
+            let pw = PropVariantToStringAlloc(&pv).ok()?;
+            let out = pw.to_string().ok();
+            CoTaskMemFree(Some(pw.0 as *const c_void));
+            out.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        }
+    }
+
+    fn prop_u32(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u32> {
+        unsafe {
+            let pv = store.GetValue(key).ok()?;
+            if pv.is_empty() {
+                return None;
+            }
+            PropVariantToUInt32(&pv).ok()
+        }
+    }
+
+    fn prop_date(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
+        unsafe {
+            let pv = store.GetValue(key).ok()?;
+            if pv.is_empty() {
+                return None;
+            }
+            let ft: FILETIME = PropVariantToFileTime(&pv, PSTF_UTC).ok()?;
+            let ticks = ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
+            super::filetime_to_local_iso(ticks)
+        }
+    }
+
+    /// Camera model, date taken, orientation and ISO through the Windows
+    /// property system (the WIC metadata handlers behind Explorer's
+    /// "Details" tab).
+    pub fn shell_metadata(path: &Path) -> Option<super::ShellPhotoMeta> {
+        let _com = ComGuard::new();
+        let w = wide(path);
+        let store: IPropertyStore =
+            unsafe { SHGetPropertyStoreFromParsingName(PCWSTR(w.as_ptr()), None, GPS_DEFAULT).ok()? };
+        let meta = super::ShellPhotoMeta {
+            camera_model: prop_string(&store, &PKEY_Photo_CameraModel),
+            date_taken: prop_date(&store, &PKEY_Photo_DateTaken),
+            orientation: prop_u32(&store, &PKEY_Photo_Orientation)
+                .map(|o| o as i32)
+                .filter(|o| (1..=8).contains(o)),
+            iso: prop_u32(&store, &PKEY_Photo_ISOSpeed).map(|v| v as i32).filter(|v| *v > 0),
+        };
+        if meta == super::ShellPhotoMeta::default() { None } else { Some(meta) }
+    }
+
     /// The thumbnail Explorer would show (works for MP4/MOV, and HEVC/HEIC
     /// when the Microsoft codec extensions are installed).
     pub fn shell_thumbnail(path: &Path, size: u32) -> Option<DynamicImage> {
@@ -339,6 +508,10 @@ mod tests {
     use super::*;
     use image::GenericImageView;
 
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)
+    }
+
     #[test]
     fn non_special_files_are_left_to_the_image_crate() {
         assert!(decode_special("/x/a.jpg", Some(100)).is_none());
@@ -346,8 +519,56 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_video_still_yields_a_placeholder() {
-        let img = decode_special("/definitely/not/here.mp4", Some(200)).unwrap();
-        assert_eq!(img.dimensions(), (640, 360));
+    fn unreadable_media_reports_unavailable() {
+        for p in ["/definitely/not/here.mp4", "/definitely/not/here.heic"] {
+            assert!(matches!(decode_special(p, Some(200)), Some(Special::Unavailable)), "{p}");
+        }
+    }
+
+    #[test]
+    fn placeholders_match_media_kind() {
+        assert_eq!(placeholder_for("a.MOV").dimensions(), (640, 360));
+        assert_eq!(placeholder_for("a.HEIC").dimensions(), (600, 400));
+    }
+
+    #[test]
+    fn filetime_conversion_round_numbers() {
+        // 2024-05-17T10:20:30Z in FILETIME ticks.
+        let secs: u64 = 1_715_941_230 + 11_644_473_600;
+        let iso = filetime_to_local_iso(secs * 10_000_000).unwrap();
+        assert_eq!(iso.len(), 19);
+        assert!(iso.starts_with("2024-05-1"), "{iso}");
+    }
+
+    /// Windows: with the HEIF extension present the fixture decodes to its
+    /// real pixels; without it the decoder reports Unavailable (and the app
+    /// shows the "install HEIF Image Extensions" message) instead of failing
+    /// some other way.
+    #[test]
+    fn heic_fixture_decodes_or_reports_missing_codec() {
+        let path = fixture("sample.heic");
+        assert!(path.exists());
+        match decode_special(&path, None) {
+            Some(Special::Frame(img)) => {
+                let (w, h) = img.dimensions();
+                assert_eq!(w.max(h), 96, "unexpected size {w}x{h}");
+                assert_eq!(w.min(h), 54, "unexpected size {w}x{h}");
+            }
+            Some(Special::Unavailable) => {
+                if cfg!(windows) {
+                    eprintln!("HEIF codec not installed on this machine; decoder installed = {}", heif_decoder_installed());
+                }
+            }
+            None => panic!("HEIC must be handled by the media module"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_metadata_never_panics_on_heic() {
+        // The property handler for HEIC comes with the Store extension, so
+        // only check the call is safe; values are verified by the EXIF test.
+        let _ = shell_photo_metadata(fixture("sample.heic"));
+        let _ = shell_photo_metadata("C:/definitely/not/here.heic");
     }
 }

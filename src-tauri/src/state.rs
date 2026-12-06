@@ -424,9 +424,11 @@ impl AppState {
                 if db.get_thumbnail(record.id).ok().flatten().is_some() {
                     return;
                 }
-                if let Some((thumb, blur)) = crate::image_loader::generate_thumbnail(&record.path, 120) {
-                    db.save_thumbnail(record.id, &thumb).unwrap_or(());
-                    db.set_blur_score(record.id, blur).unwrap_or(());
+                if let Some(thumb) = crate::image_loader::generate_thumbnail(&record.path, 120) {
+                    if !thumb.is_placeholder {
+                        db.save_thumbnail(record.id, &thumb.jpeg).unwrap_or(());
+                        db.set_blur_score(record.id, thumb.blur_score).unwrap_or(());
+                    }
                 }
             });
         });
