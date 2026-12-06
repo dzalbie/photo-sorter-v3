@@ -15,15 +15,49 @@ pub struct ExifMetadata {
     pub orientation: Option<i32>,
 }
 
+/// EXIF orientation code (1..=8) to the viewer's clockwise rotation.
+pub fn orientation_to_degrees(code: i32) -> i32 {
+    match code {
+        3 | 4 => 180,
+        6 | 7 => 90,
+        8 | 5 => 270,
+        _ => 0,
+    }
+}
+
 pub fn extract_exif<P: AsRef<Path>>(file_path: P) -> Option<ExifMetadata> {
+    let path = file_path.as_ref();
     // Videos carry no EXIF block; don't waste a parse on multi-GB files.
-    if crate::constants::is_video(&file_path) {
+    if crate::constants::is_video(path) {
         return None;
     }
-    // HEIF stores rotation in its own container (irot/imir), which the
-    // decoders (WIC, ffmpeg) already apply to the pixels. Applying the EXIF
-    // orientation on top would rotate iPhone photos twice.
-    let ignore_orientation = crate::constants::is_heif(&file_path);
+    let is_heif = crate::constants::is_heif(path);
+    let mut meta = extract_exif_block(path, is_heif);
+    // HEIC: if the EXIF parser can't read it (or finds no camera data),
+    // ask Windows' metadata handlers (WIC / property system).
+    if is_heif && meta.as_ref().is_none_or(|m| m.camera_model.is_none() || m.date_taken.is_none()) {
+        if let Some(shell) = crate::media::shell_photo_metadata(path) {
+            let m = meta.get_or_insert_with(ExifMetadata::default);
+            if m.camera_model.is_none() { m.camera_model = shell.camera_model; }
+            if m.date_taken.is_none() { m.date_taken = shell.date_taken; }
+            if m.iso.is_none() { m.iso = shell.iso; }
+            if m.orientation.is_none() && heif_orientation_applies() {
+                m.orientation = shell.orientation.map(orientation_to_degrees);
+            }
+        }
+    }
+    meta
+}
+
+/// On Windows, WIC hands back HEIF pixels unrotated (like JPEG), so the
+/// orientation is applied by the viewer as for any photo. Elsewhere HEIF is
+/// decoded by ffmpeg, which already applies the container rotation.
+fn heif_orientation_applies() -> bool {
+    cfg!(windows)
+}
+
+fn extract_exif_block(file_path: &Path, is_heif: bool) -> Option<ExifMetadata> {
+    let ignore_orientation = is_heif && !heif_orientation_applies();
     let file = File::open(file_path).ok()?;
     let mut buf_reader = BufReader::new(file);
     let exif_reader = Reader::new();
@@ -115,14 +149,42 @@ pub fn extract_exif<P: AsRef<Path>>(file_path: P) -> Option<ExifMetadata> {
             _ => None,
         };
         if let Some(o) = val {
-            meta.orientation = Some(match o {
-                3 | 4 => 180,
-                6 | 7 => 90,
-                8 | 5 => 270,
-                _ => 0,
-            });
+            meta.orientation = Some(orientation_to_degrees(o));
         }
     }
     
     Some(meta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)
+    }
+
+    #[test]
+    fn reads_exif_from_heic() {
+        let meta = extract_exif(fixture("sample.heic")).expect("HEIC EXIF should parse");
+        assert_eq!(meta.camera_model.as_deref(), Some("HEIC Test Cam"));
+        assert_eq!(meta.date_taken.as_deref(), Some("2024-05-17T10:20:30"));
+        assert_eq!(meta.iso, Some(200));
+        // The fixture is stored like an iPhone photo: EXIF orientation 6.
+        let expected = if cfg!(windows) { Some(90) } else { None };
+        assert_eq!(meta.orientation, expected);
+    }
+
+    #[test]
+    fn orientation_codes_map_to_clockwise_degrees() {
+        assert_eq!(orientation_to_degrees(1), 0);
+        assert_eq!(orientation_to_degrees(6), 90);
+        assert_eq!(orientation_to_degrees(3), 180);
+        assert_eq!(orientation_to_degrees(8), 270);
+    }
+
+    #[test]
+    fn videos_have_no_exif() {
+        assert!(extract_exif("/x/clip.mp4").is_none());
+    }
 }
