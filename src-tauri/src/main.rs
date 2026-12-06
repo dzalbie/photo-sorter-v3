@@ -78,7 +78,7 @@ fn restore_checkpoint(state: State<'_, AppState>, root: Option<String>) -> AppRe
 /// it (the frontend keys on this text to show its notice).
 fn load_error(path: &str, fallback: &str) -> AppError {
     if constants::is_heif(path) {
-        AppError::msg(photo_sorter_v3::media::HEIF_CODEC_MISSING)
+        AppError::msg(photo_sorter_v3::media::heif_failure_message())
     } else {
         AppError::msg(fallback)
     }

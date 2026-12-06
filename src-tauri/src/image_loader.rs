@@ -304,9 +304,10 @@ mod tests {
         if t.is_placeholder {
             assert_eq!(t.blur_score, 0.0);
         }
-        if cfg!(windows) && media::heif_decoder_installed() {
-            assert!(!t.is_placeholder, "codec installed but HEIC fell back to placeholder");
-        }
+        // A real decode must give a real thumbnail. (A registered HEIF
+        // decoder alone is not enough: without the HEVC codec WIC opens the
+        // file but cannot decode it, which is the placeholder case.)
+        assert_eq!(t.is_placeholder, !is_decodable_here());
     }
 
     #[test]
@@ -317,7 +318,7 @@ mod tests {
                 assert_eq!(d.width.max(d.height), 96);
             }
             // None => main.rs answers with media::HEIF_CODEC_MISSING.
-            None => assert!(!(cfg!(windows) && media::heif_decoder_installed() && is_decodable_here())),
+            None => assert!(!is_decodable_here(), "decodable HEIC must yield a preview"),
         }
     }
 
