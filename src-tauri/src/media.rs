@@ -25,6 +25,16 @@ pub const HEIF_CODEC_MISSING: &str = "Pasang HEIF Image Extensions dari Microsof
 #[cfg(not(windows))]
 pub const HEIF_CODEC_MISSING: &str = "HEIC/HEIF preview needs ffmpeg 7.1+ on PATH";
 
+/// HEIC pixels are HEVC-coded: with the HEIF extension present but the HEVC
+/// one missing, WIC opens the file and then fails to decode it.
+pub const HEVC_FOR_HEIF_MISSING: &str =
+    "Pasang HEVC Video Extensions dari Microsoft Store (dibutuhkan untuk foto HEIC)";
+
+/// The message for a HEIC/HEIF preview that could not be decoded.
+pub fn heif_failure_message() -> &'static str {
+    if heif_decoder_installed() { HEVC_FOR_HEIF_MISSING } else { HEIF_CODEC_MISSING }
+}
+
 /// Result of [`decode_special`] for a file type this module handles.
 pub enum Special {
     /// A decoded still / representative video frame.
@@ -314,7 +324,7 @@ mod win {
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_MULTITHREADED,
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
     use windows::Win32::UI::Shell::{
         IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
@@ -326,9 +336,10 @@ mod win {
     struct ComGuard(bool);
     impl ComGuard {
         fn new() -> Self {
+            // STA is what the Shell (thumbnail/property handlers) expects.
             // S_OK / S_FALSE => we own a reference; RPC_E_CHANGED_MODE =>
-            // the thread already has an apartment, which works as well.
-            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            // the thread already has an MTA apartment, which works as well.
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
             ComGuard(hr.is_ok())
         }
     }
@@ -525,7 +536,7 @@ mod win {
                 return None;
             }
             // BGRA -> RGBA, force opaque (shell bitmaps often have alpha 0).
-            for px in buf.chunks_exact_mut(4) {
+            for px in buf.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
                 px[3] = 255;
             }
