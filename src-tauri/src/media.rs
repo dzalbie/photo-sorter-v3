@@ -65,18 +65,18 @@ pub fn placeholder_for<P: AsRef<Path>>(path: P) -> DynamicImage {
 }
 
 fn decode_heif(path: &Path, max_dim: Option<u32>) -> Option<DynamicImage> {
+    // Windows: WIC first (needs the Store's HEIF + HEVC extensions). It
+    // decodes at full size; the caller scales. The Shell thumbnail is not
+    // used for HEIF: it needs the same codec, and on failure it would hand
+    // back a generic icon instead of the photo.
     #[cfg(windows)]
     {
-        // WIC decodes at full size; the caller scales. The Shell thumbnail is
-        // not used for HEIF: it needs the same codec, and on failure it would
-        // hand back a generic icon instead of the photo.
-        let _ = max_dim;
-        win::wic_decode(path)
+        if let Some(img) = win::wic_decode(path) {
+            return Some(img);
+        }
     }
-    #[cfg(not(windows))]
-    {
-        ffmpeg_frame(path, max_dim, false)
-    }
+    // Everywhere else, and on Windows without the codecs: the bundled ffmpeg.
+    ffmpeg_still(path, max_dim)
 }
 
 /// Camera metadata from the Windows property system (backed by the WIC
@@ -86,8 +86,6 @@ pub struct ShellPhotoMeta {
     pub camera_model: Option<String>,
     /// "YYYY-MM-DDTHH:MM:SS" (UTC as stored by Windows).
     pub date_taken: Option<String>,
-    /// EXIF orientation code (1..=8).
-    pub orientation: Option<i32>,
     pub iso: Option<i32>,
 }
 
@@ -125,7 +123,7 @@ fn decode_video_frame(path: &Path, max_dim: Option<u32>) -> Option<DynamicImage>
             return Some(img);
         }
     }
-    ffmpeg_frame(path, max_dim, true)
+    ffmpeg_video_frame(path, max_dim)
 }
 
 /// Video length in seconds from Windows metadata (System.Media.Duration).
@@ -188,16 +186,15 @@ pub fn ffmpeg_available() -> bool {
     find_ffmpeg().is_some()
 }
 
-/// Grabs one frame as PNG through a pipe. For videos it seeks ~1s in (the
-/// very first frame is often black) and retries at 0 for shorter clips.
+/// Grabs one video frame as PNG through a pipe. It seeks ~1s in (the very
+/// first frame is often black) and retries at 0 for shorter clips.
 /// ffmpeg applies the phone's rotation metadata automatically.
-fn ffmpeg_frame(path: &Path, max_dim: Option<u32>, is_video: bool) -> Option<DynamicImage> {
+fn ffmpeg_video_frame(path: &Path, max_dim: Option<u32>) -> Option<DynamicImage> {
     let bin = find_ffmpeg()?;
-    let seeks: &[&str] = if is_video { &["1", "0"] } else { &["0"] };
-    for seek in seeks {
+    for seek in ["1", "0"] {
         let mut cmd = ffmpeg_command(bin);
         cmd.args(["-v", "error", "-nostdin"]);
-        if is_video && *seek != "0" {
+        if seek != "0" {
             cmd.args(["-ss", seek]);
         }
         cmd.arg("-i").arg(path);
@@ -225,6 +222,33 @@ fn ffmpeg_frame(path: &Path, max_dim: Option<u32>, is_video: bool) -> Option<Dyn
         }
     }
     None
+}
+
+/// Decodes a HEIF still with ffmpeg. iPhone photos are a grid of HEVC tiles;
+/// ffmpeg (7.1+) assembles the grid and applies the container rotation only
+/// with its default stream selection, so no `-map` and no `-vf` here (a
+/// filter on the assembled grid is refused); scaling happens afterwards.
+fn ffmpeg_still(path: &Path, max_dim: Option<u32>) -> Option<DynamicImage> {
+    let bin = find_ffmpeg()?;
+    let mut cmd = ffmpeg_command(bin);
+    cmd.args(["-v", "error", "-nostdin", "-i"]).arg(path);
+    cmd.args(["-frames:v", "1", "-an", "-sn", "-dn"]);
+    cmd.args(["-f", "image2pipe", "-c:v", "png", "-compression_level", "0", "-"]);
+    let out = cmd.stdout(Stdio::piped()).output().ok()?;
+    if out.stdout.is_empty() {
+        return None;
+    }
+    let img = ImageReader::new(std::io::Cursor::new(&out.stdout))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    Some(match max_dim {
+        Some(m) if img.width().max(img.height()) > m => {
+            img.resize(m, m, image::imageops::FilterType::Triangle)
+        }
+        _ => img,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -304,7 +328,6 @@ mod win {
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Storage::EnhancedStorage::{
         PKEY_Media_Duration, PKEY_Photo_CameraModel, PKEY_Photo_DateTaken, PKEY_Photo_ISOSpeed,
-        PKEY_Photo_Orientation,
     };
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::Com::StructuredStorage::{
@@ -446,7 +469,7 @@ mod win {
         }
     }
 
-    /// Camera model, date taken, orientation and ISO through the Windows
+    /// Camera model, date taken and ISO through the Windows
     /// property system (the WIC metadata handlers behind Explorer's
     /// "Details" tab).
     pub fn shell_metadata(path: &Path) -> Option<super::ShellPhotoMeta> {
@@ -457,9 +480,6 @@ mod win {
         let meta = super::ShellPhotoMeta {
             camera_model: prop_string(&store, &PKEY_Photo_CameraModel),
             date_taken: prop_date(&store, &PKEY_Photo_DateTaken),
-            orientation: prop_u32(&store, &PKEY_Photo_Orientation)
-                .map(|o| o as i32)
-                .filter(|o| (1..=8).contains(o)),
             iso: prop_u32(&store, &PKEY_Photo_ISOSpeed).map(|v| v as i32).filter(|v| *v > 0),
         };
         if meta == super::ShellPhotoMeta::default() { None } else { Some(meta) }
@@ -565,6 +585,31 @@ mod tests {
         for p in ["/definitely/not/here.mp4", "/definitely/not/here.heic"] {
             assert!(matches!(decode_special(p, Some(200)), Some(Special::Unavailable)), "{p}");
         }
+    }
+
+    /// iPhone-style HEIC (2x2 grid of HEVC tiles, cropped to 128x96, with
+    /// `irot` = 90 degrees clockwise) decoded through ffmpeg. CI sets
+    /// PHOTO_SORTER_REQUIRE_FFMPEG on Windows, where ffmpeg is bundled with
+    /// the app; elsewhere the test only runs if that variable is set.
+    #[test]
+    fn ffmpeg_decodes_iphone_style_grid_heic_upright() {
+        if std::env::var_os("PHOTO_SORTER_REQUIRE_FFMPEG").is_none_or(|v| v.is_empty()) {
+            return;
+        }
+        assert!(ffmpeg_available(), "ffmpeg required but not found");
+        let img = ffmpeg_still(&fixture("grid_rotated.heic"), None).expect("grid HEIC should decode");
+        assert_eq!(img.dimensions(), (96, 128), "whole grid, rotated to portrait");
+        let rgb = img.to_rgb8();
+        let px = |x: u32, y: u32| rgb.get_pixel(x, y).0;
+        // Tiles: red | green over blue | yellow; after a clockwise turn the
+        // top-left is blue and the top-right is red.
+        let [r, g, b] = px(10, 10);
+        assert!(b > 200 && r < 60 && g < 60, "top-left should be blue: {:?}", [r, g, b]);
+        let [r, g, b] = px(85, 10);
+        assert!(r > 200 && g < 60 && b < 60, "top-right should be red: {:?}", [r, g, b]);
+        // Scaling keeps the aspect ratio.
+        let small = ffmpeg_still(&fixture("grid_rotated.heic"), Some(64)).unwrap();
+        assert_eq!(small.dimensions(), (48, 64));
     }
 
     #[test]
