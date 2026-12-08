@@ -41,23 +41,16 @@ pub fn extract_exif<P: AsRef<Path>>(file_path: P) -> Option<ExifMetadata> {
             if m.camera_model.is_none() { m.camera_model = shell.camera_model; }
             if m.date_taken.is_none() { m.date_taken = shell.date_taken; }
             if m.iso.is_none() { m.iso = shell.iso; }
-            if m.orientation.is_none() && heif_orientation_applies() {
-                m.orientation = shell.orientation.map(orientation_to_degrees);
-            }
         }
     }
     meta
 }
 
-/// On Windows, WIC hands back HEIF pixels unrotated (like JPEG), so the
-/// orientation is applied by the viewer as for any photo. Elsewhere HEIF is
-/// decoded by ffmpeg, which already applies the container rotation.
-fn heif_orientation_applies() -> bool {
-    cfg!(windows)
-}
-
 fn extract_exif_block(file_path: &Path, is_heif: bool) -> Option<ExifMetadata> {
-    let ignore_orientation = is_heif && !heif_orientation_applies();
+    // HEIF pixels come back upright from every decoder used here (Windows'
+    // HEIF codec and ffmpeg both apply the container rotation), so the EXIF
+    // orientation must not be applied a second time by the viewer.
+    let ignore_orientation = is_heif;
     let file = File::open(file_path).ok()?;
     let mut buf_reader = BufReader::new(file);
     let exif_reader = Reader::new();
@@ -170,9 +163,9 @@ mod tests {
         assert_eq!(meta.camera_model.as_deref(), Some("HEIC Test Cam"));
         assert_eq!(meta.date_taken.as_deref(), Some("2024-05-17T10:20:30"));
         assert_eq!(meta.iso, Some(200));
-        // The fixture is stored like an iPhone photo: EXIF orientation 6.
-        let expected = if cfg!(windows) { Some(90) } else { None };
-        assert_eq!(meta.orientation, expected);
+        // The fixture is stored like an iPhone photo (EXIF orientation 6),
+        // but the decoders already return upright pixels: no viewer rotation.
+        assert_eq!(meta.orientation, None);
     }
 
     #[test]
