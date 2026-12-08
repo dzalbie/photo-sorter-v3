@@ -9,9 +9,10 @@ Media support: sort more than camera photos.
 
 - **New photo formats**: GIF, HEIC/HEIF (iPhone).
 - **HEIC on Windows**: decoded through WIC ("HEIF Image Extensions" from the
-  Microsoft Store) and converted to JPEG like RAW previews, so zoom, compare
-  and the focus meter work. Date, camera, ISO and orientation come from the
-  HEIC's EXIF, falling back to Windows metadata. If the codec is missing the
+  Microsoft Store), or by the bundled ffmpeg when the Store codecs are
+  missing, and converted to JPEG like RAW previews, so zoom, compare
+  and the focus meter work. Date, camera and ISO come from the
+  HEIC's EXIF, falling back to Windows metadata. If both decoders fail the
   viewer shows "Pasang HEIF Image Extensions dari Microsoft Store" with a
   placeholder; rating, pick and export still work, and placeholder
   thumbnails are not cached so real ones appear once the codec is installed.
@@ -35,8 +36,20 @@ Media support: sort more than camera photos.
 - **Performance**: image/thumbnail decoding no longer runs on the UI thread.
 - **Security**: the asset protocol used for video playback is scoped at
   runtime to the opened folder only.
+- **ffmpeg bundled on Windows**: the installer ships an LGPL FFmpeg build
+  (BtbN/FFmpeg-Builds) as `ffmpeg.exe` next to the app, so HEIC photos open
+  without the paid HEVC codec and video thumbnails work for any codec.
+  iPhone HEIC grids are decoded whole and upright (tested in CI on Windows
+  with a grid + rotation fixture). HEVC *playback* still needs the Store
+  codec.
+- **Fix: HEIC shown rotated** (e.g. upside down) in the main viewer while the
+  thumbnail was right: Windows' decoder already returns upright pixels and
+  the viewer rotated them again by the EXIF orientation. HEIF orientation is
+  no longer applied, and a one-time DB migration (schema v6) resets the
+  stored rotation of HEIC/HEIF files.
 - **CI**: pull requests build the Windows installers (.exe/.msi) and
-  attach them as workflow artifacts.
+  attach them as workflow artifacts. Windows builds (PR and release) fetch
+  ffmpeg and bundle it via `src-tauri/tauri.ffmpeg.conf.json`.
 
 Decisions (simplest option where unsure):
 - Video shortcuts are fixed `Ctrl` combos rather than new remappable
@@ -50,6 +63,11 @@ Decisions (simplest option where unsure):
 - The fast video fingerprint does not detect same-size edits in the middle
   of a file (see docs/checkpoint.md).
 - Raw `.hevc` streams (requested earlier) stay supported as poster-only.
+- ffmpeg is fetched at build time from BtbN's rolling "latest" LGPL build
+  rather than vendored in git (it is ~100 MB); the standalone `.exe` in the
+  artifact needs the `ffmpeg.exe` beside it for the fallback.
+- HEVC videos are not converted for playback (that would mean transcoding
+  every clip); they keep a still frame and can be rated/exported.
 
 ## v3.2.0
 

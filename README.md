@@ -97,13 +97,14 @@ Open a photo folder  →  Press 1/2/3 on each photo  →  Enter (export)
 - **Keyboard-first** — no mouse needed
 - **RAW support** — NEF, CR2, CR3, ARW, DNG, ORF, RW2, PEF. Uses embedded JPEG preview for speed
 - **Photos** — JPG, PNG, WebP, GIF, HEIC/HEIF (iPhone)
-  - HEIC on Windows is decoded by Windows itself (WIC). It needs the free **HEIF Image Extensions** from the Microsoft Store (iPhone photos also need **HEVC Video Extensions**). Without them the app shows "Pasang HEIF Image Extensions dari Microsoft Store" and a placeholder; you can still rate, pick and export the file
-  - Date taken, camera and orientation are read from the HEIC's EXIF, or from Windows' own metadata if the EXIF can't be read
+  - HEIC on Windows is decoded by Windows itself (WIC) when the Microsoft Store's **HEIF Image Extensions** + **HEVC Video Extensions** are installed, otherwise by the **ffmpeg bundled with the Windows installer** — no paid codec needed. Only if both fail does the app show "Pasang HEIF Image Extensions dari Microsoft Store" and a placeholder; you can still rate, pick and export the file
+  - Date taken and camera are read from the HEIC's EXIF, or from Windows' own metadata if the EXIF can't be read. Both decoders return the photo already upright, so the EXIF orientation is not applied again
 - **GIF** — animated GIFs play in the viewer; zooming/rotating shows the first frame. Thumbnails and the focus meter use the first frame
 - **Videos** — MP4, MOV, M4V (including iPhone HEVC/H.265) and raw `.hevc`. Rate, pick, undo and export them exactly like photos
   - Plays inside the viewer with on-screen controls; `Ctrl+Space` play/pause, `Ctrl+←/→` seek 5s, `Ctrl+Shift+M` mute. Volume is remembered. See [keyboard shortcuts](docs/keyboard_shortcuts.md)
-  - Filmstrip shows a `▶` badge with the clip length. Thumbnails come from Windows Explorer's thumbnail (cached like photo thumbnails); a generic video icon is shown if Windows can't make one. [ffmpeg](https://ffmpeg.org/download.html) on PATH is an optional extra fallback
-  - HEVC/H.265 playback needs **HEVC Video Extensions** from the Microsoft Store; without it the app says "Pasang HEVC Video Extensions dari Microsoft Store" and shows a still frame. Raw `.hevc` streams (no container) always show a still frame
+  - Filmstrip shows a `▶` badge with the clip length. Thumbnails come from Windows Explorer's thumbnail (cached like photo thumbnails), then from the bundled ffmpeg; a generic video icon is shown if neither can make one
+  - HEVC/H.265 playback needs **HEVC Video Extensions** from the Microsoft Store (paid; some PCs have it preinstalled); without it the app says "Pasang HEVC Video Extensions dari Microsoft Store" and shows a still frame — rating and export still work. Raw `.hevc` streams (no container) always show a still frame
+  - **ffmpeg**: the Windows installer ships an LGPL build of [FFmpeg](https://ffmpeg.org) (from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), source available there) as `ffmpeg.exe` next to the app. It is only used to decode HEIC photos and video frames. Other platforms use `ffmpeg` from PATH if present; `PHOTO_SORTER_FFMPEG` can point to a specific binary
   - Compare mode and the focus meter are hidden for videos. Export uses a fast fingerprint for videos (see [checkpoint](docs/checkpoint.md))
 - **EXIF display** — ISO, aperture, shutter speed, lens, camera model
 - **Compare mode** — view 2 photos side-by-side to pick the sharpest
