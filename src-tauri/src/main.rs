@@ -22,7 +22,13 @@ fn get_db_path(app: &tauri::AppHandle) -> PathBuf {
 #[tauri::command]
 fn open_folder(app: tauri::AppHandle, state: State<'_, AppState>, path: String) -> AppResult<usize> {
     let db_path = get_db_path(&app);
-    state.load_images(db_path, &path)
+    let count = state.load_images(db_path, &path)?;
+    // Let the webview stream videos from this folder (and only this folder)
+    // through the asset protocol for in-app playback.
+    if let Err(e) = app.asset_protocol_scope().allow_directory(&path, true) {
+        eprintln!("Failed to allow asset access to {}: {}", path, e);
+    }
+    Ok(count)
 }
 
 #[tauri::command]
@@ -68,29 +74,39 @@ fn restore_checkpoint(state: State<'_, AppState>, root: Option<String>) -> AppRe
     state.restore_checkpoint()
 }
 
-#[tauri::command]
+/// Preview failures for HEIC/HEIF mean the codec is missing: say how to fix
+/// it (the frontend keys on this text to show its notice).
+fn load_error(path: &str, fallback: &str) -> AppError {
+    if constants::is_heif(path) {
+        AppError::msg(photo_sorter_v3::media::heif_failure_message())
+    } else {
+        AppError::msg(fallback)
+    }
+}
+
+#[tauri::command(async)]
 fn get_image_data(state: State<'_, AppState>, path: String) -> AppResult<tauri::ipc::Response> {
     if let Some(cached) = state.image_cache.get_scaled(&path) {
         return Ok(tauri::ipc::Response::new(cached));
     }
     let decoded = load_and_scale_image(&path, 1920)
-        .ok_or_else(|| AppError::msg("Failed to load image data."))?;
+        .ok_or_else(|| load_error(&path, "Failed to load image data."))?;
     state.image_cache.insert_scaled(&path, decoded.bytes.clone());
     Ok(tauri::ipc::Response::new(decoded.bytes))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_full_image_data(state: State<'_, AppState>, path: String) -> AppResult<tauri::ipc::Response> {
     if let Some(cached) = state.image_cache.get_fullres(&path) {
         return Ok(tauri::ipc::Response::new(cached));
     }
     let decoded = load_image_unscaled(&path)
-        .ok_or_else(|| AppError::msg("Failed to load full resolution image."))?;
+        .ok_or_else(|| load_error(&path, "Failed to load full resolution image."))?;
     state.image_cache.insert_fullres(&path, decoded.bytes.clone());
     Ok(tauri::ipc::Response::new(decoded.bytes))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_thumbnail_data(state: State<'_, AppState>, path: String) -> AppResult<tauri::ipc::Response> {
     // Snapshot the DB handle + record under the lock, then release it before
     // generating so thumbnail work never blocks other state.db readers.
@@ -109,11 +125,15 @@ fn get_thumbnail_data(state: State<'_, AppState>, path: String) -> AppResult<tau
     let (thumb_bytes, blur_score) = match cached_blob {
         Some(blob) => (blob, cached_blur),
         None => {
-            let (bytes, score) = generate_thumbnail(&path, 120)
+            let thumb = generate_thumbnail(&path, 120)
                 .ok_or_else(|| AppError::msg("Failed to generate thumbnail."))?;
-            db.save_thumbnail(record_id, &bytes).unwrap_or(());
-            db.set_blur_score(record_id, score).unwrap_or(());
-            (bytes, score)
+            // Placeholders (missing codec) are not cached: the real
+            // thumbnail should appear once the codec is installed.
+            if !thumb.is_placeholder {
+                db.save_thumbnail(record_id, &thumb.jpeg).unwrap_or(());
+                db.set_blur_score(record_id, thumb.blur_score).unwrap_or(());
+            }
+            (thumb.jpeg, thumb.blur_score)
         }
     };
 
@@ -201,6 +221,16 @@ async fn get_image_metadata_info(state: State<'_, AppState>, path: String) -> Ap
         Some(r) => r,
         None => return Ok(None),
     };
+    if record.media_type == "video" {
+        let p = path.clone();
+        record.duration_secs = tauri::async_runtime::spawn_blocking(move || {
+            photo_sorter_v3::media::video_duration_secs(&p)
+        })
+        .await
+        .ok()
+        .flatten();
+        return Ok(Some(record));
+    }
     if record.camera_model.is_none() {
         // Runs on the async runtime, off the IPC/UI thread (KB bug #8:
         // extraction used to block the sync IPC path here while a duplicate

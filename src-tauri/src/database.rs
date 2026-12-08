@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use serde::{Serialize, Deserialize};
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 const SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -104,6 +104,12 @@ pub struct ImageRecord {
     pub date_taken: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// "image" | "video", derived from the extension (not a DB column).
+    #[serde(default)]
+    pub media_type: String,
+    /// Video length in seconds when Windows metadata has it (not a DB column).
+    #[serde(default)]
+    pub duration_secs: Option<f64>,
 }
 
 /// Explicit column list + named mapping: positional row.get(0..21) silently
@@ -113,10 +119,13 @@ rotation, blur_score, star_rating, iso, aperture, shutter_speed, \
 focal_length, lens, camera_model, date_taken, created_at, updated_at";
 
 fn map_image_row(row: &rusqlite::Row) -> Result<ImageRecord> {
+    let path: String = row.get("path")?;
     Ok(ImageRecord {
+        media_type: crate::constants::media_type(&path).to_string(),
+        duration_secs: None,
         id: row.get("id")?,
         project_id: row.get("project_id")?,
-        path: row.get("path")?,
+        path,
         filename: row.get("filename")?,
         rating: row.get("rating")?,
         pick: row.get("pick")?,
@@ -301,6 +310,22 @@ impl PhotoDatabase {
                 for col in ["file_size", "file_hash", "width", "height"] {
                     let _ = conn.execute(&format!("ALTER TABLE images DROP COLUMN {}", col), []);
                 }
+            }
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_version (version) VALUES (?)",
+                params![SCHEMA_VERSION],
+            )?;
+        }
+        // v5 -> v6: the first HEIC build stored the EXIF orientation as the
+        // viewer rotation, but Windows' HEIF decoder already returns upright
+        // pixels, so those photos showed rotated twice. Reset them once.
+        if current_ver < 6 {
+            if current_ver > 0 {
+                conn.execute(
+                    "UPDATE images SET rotation = 0 \
+                     WHERE LOWER(path) LIKE '%.heic' OR LOWER(path) LIKE '%.heif'",
+                    [],
+                )?;
             }
             conn.execute(
                 "INSERT OR REPLACE INTO schema_version (version) VALUES (?)",
@@ -774,6 +799,31 @@ mod tests {
     fn seed_image(db: &PhotoDatabase, pid: i64, path: &str) -> ImageRecord {
         db.sync_images(pid, &[path.to_string()]).unwrap();
         db.get_image_by_path(pid, path).unwrap().unwrap()
+    }
+
+    #[test]
+    fn v6_migration_resets_heif_rotation_once() {
+        let (db, db_path) = setup_db();
+        let pid = db.get_or_create_project("/test/heic").unwrap();
+        db.sync_images(pid, &["/test/heic/IMG_0001.HEIC".to_string(), "/test/heic/b.jpg".to_string()]).unwrap();
+        let heic = db.get_image_by_path(pid, "/test/heic/IMG_0001.HEIC").unwrap().unwrap();
+        let jpg = db.get_image_by_path(pid, "/test/heic/b.jpg").unwrap().unwrap();
+        db.set_rotation(heic.id, 180).unwrap();
+        db.set_rotation(jpg.id, 90).unwrap();
+        // Pretend the DB was written by the v5 build.
+        db.conn.lock().unwrap().execute_batch("DELETE FROM schema_version; INSERT INTO schema_version VALUES (5);").unwrap();
+        drop(db);
+
+        let db = PhotoDatabase::new(&db_path).unwrap();
+        assert_eq!(db.get_image_by_path(pid, "/test/heic/IMG_0001.HEIC").unwrap().unwrap().rotation, 0);
+        assert_eq!(db.get_image_by_path(pid, "/test/heic/b.jpg").unwrap().unwrap().rotation, 90);
+
+        // Later manual rotations survive the next start.
+        db.set_rotation(heic.id, 270).unwrap();
+        drop(db);
+        let db = PhotoDatabase::new(&db_path).unwrap();
+        assert_eq!(db.get_image_by_path(pid, "/test/heic/IMG_0001.HEIC").unwrap().unwrap().rotation, 270);
+        let _ = std::fs::remove_file(&db_path);
     }
 
     #[test]

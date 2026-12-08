@@ -8,6 +8,10 @@ export interface ImageRecord {
   iso: number | null; aperture: string | null; shutter_speed: string | null;
   focal_length: string | null; lens: string | null; camera_model: string | null;
   date_taken: string | null;
+  /** 'image' | 'video' (from the extension). */
+  media_type?: string;
+  /** Video length in seconds when Windows metadata has it. */
+  duration_secs?: number | null;
 }
 
 export interface DateRecord { year: string; month: string; day: string; }

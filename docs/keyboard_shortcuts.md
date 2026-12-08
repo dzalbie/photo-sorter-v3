@@ -37,6 +37,21 @@
 | `F` | Toggle fullscreen |
 | `H` | Toggle HUD (controls legend) |
 
+## Video (only while a video is on screen)
+
+Rating (`1`/`2`/`3`), `Space` (pick), `N`/`P` and every other shortcut keep
+working on videos. Playback uses `Ctrl` combos so nothing collides; these
+are fixed (not remappable). The player never keeps keyboard focus.
+
+| Key | Action |
+|------|--------|
+| `Ctrl+Space` | Play / pause |
+| `Ctrl+←` / `Ctrl+→` | Seek back / forward 5 s |
+| `Ctrl+Shift+M` | Mute / unmute (volume and mute are remembered) |
+
+The on-screen controls (play, seek bar, volume, mute) also work with the
+mouse. Compare mode (`C`) is not available for videos.
+
 ## Zoom
 
 | Key | Action |

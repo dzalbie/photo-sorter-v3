@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { invokeThumbnailData } from './ipc';
 import { THUMB_ITEM_WIDTH } from './constants';
+import { formatDuration, isVideoPath } from './video';
 import type { ImageRecord } from './app';
 
 // Pure virtual-scroll window math: which indices are visible for the given
@@ -92,6 +93,13 @@ export class FilmstripBuilder {
     starBadge.style.display = 'none';
     wrapper.appendChild(starBadge);
 
+    if (isVideoPath(this.allPaths[index])) {
+      const videoBadge = document.createElement('span');
+      videoBadge.className = 'thumb-video-badge';
+      videoBadge.textContent = '\u25B6';
+      wrapper.appendChild(videoBadge);
+    }
+
     const focusBar = document.createElement('div');
     focusBar.className = 'thumb-focus-bar';
     focusBar.style.display = 'none';
@@ -149,10 +157,12 @@ export class FilmstripBuilder {
         if (!wrapper) return;
         const starBadge = wrapper.querySelector('.thumb-star-badge') as HTMLElement;
         const focusBar = wrapper.querySelector('.thumb-focus-bar') as HTMLElement;
+        const videoBadge = wrapper.querySelector('.thumb-video-badge') as HTMLElement;
         wrapper.innerHTML = '';
         wrapper.appendChild(img);
         if (starBadge) wrapper.appendChild(starBadge);
         if (focusBar) wrapper.appendChild(focusBar);
+        if (videoBadge) wrapper.appendChild(videoBadge);
         URL.revokeObjectURL(url);
       };
       img.src = url;
@@ -171,11 +181,18 @@ export class FilmstripBuilder {
       }
     } catch (err) {
       console.error('Thumbnail load failed:', err);
+      const placeholder = thumbItem.querySelector('.thumb-img-wrapper .empty-text');
+      if (placeholder) placeholder.textContent = 'no preview';
     }
 
     try {
       const meta = await invoke<ImageRecord | null>('get_image_metadata_info', { path });
       if (!meta) return;
+      if (meta.media_type === 'video') {
+        const badge = thumbItem.querySelector('.thumb-video-badge') as HTMLElement;
+        const dur = formatDuration(meta.duration_secs);
+        if (badge) badge.textContent = dur ? `\u25B6 ${dur}` : '\u25B6';
+      }
       if (meta.pick === 1) {
         const badge = thumbItem.querySelector('.thumb-pick-badge') as HTMLElement;
         if (badge) badge.style.display = 'block';

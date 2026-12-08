@@ -52,8 +52,81 @@ jobs:
       - name: Rust Lint (Clippy)
         run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 
+      - name: Fetch ffmpeg (bundled with the Windows app)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          # LGPL build of FFmpeg; decodes HEIC (and HEVC video frames) when the
+          # Microsoft Store codecs aren't installed. Bundled next to the app.
+          curl -fsSL --retry 3 -o ffmpeg.zip \
+            https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip
+          mkdir -p src-tauri/binaries
+          unzip -q -j -o ffmpeg.zip '*/bin/ffmpeg.exe' -d src-tauri/binaries
+          mv src-tauri/binaries/ffmpeg.exe src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe
+          rm ffmpeg.zip
+          src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe -hide_banner -version | head -1
+
       - name: Rust Unit Tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+        env:
+          # Windows: test the bundled ffmpeg's HEIC (iPhone grid) decoding.
+          PHOTO_SORTER_FFMPEG: ${{ matrix.os == 'windows-latest' && format('{0}/src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe', github.workspace) || '' }}
+          PHOTO_SORTER_REQUIRE_FFMPEG: ${{ matrix.os == 'windows-latest' && '1' || '' }}
+
+  # Pull requests: build the Windows installers and attach them to the
+  # workflow run as artifacts, so changes can be tried without a release.
+  windows-pr-build:
+    needs: lint-and-test
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Fetch ffmpeg (bundled with the Windows app)
+        shell: bash
+        run: |
+          # LGPL build of FFmpeg; decodes HEIC (and HEVC video frames) when the
+          # Microsoft Store codecs aren't installed. Bundled next to the app.
+          curl -fsSL --retry 3 -o ffmpeg.zip \
+            https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip
+          mkdir -p src-tauri/binaries
+          unzip -q -j -o ffmpeg.zip '*/bin/ffmpeg.exe' -d src-tauri/binaries
+          mv src-tauri/binaries/ffmpeg.exe src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe
+          rm ffmpeg.zip
+          src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe -hide_banner -version | head -1
+
+      - name: Build Tauri app (no release)
+        run: npx tauri build --target x86_64-pc-windows-msvc --config src-tauri/tauri.ffmpeg.conf.json
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: photo-sorter-windows-pr${{ github.event.pull_request.number }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            src-tauri/target/x86_64-pc-windows-msvc/release/photo-sorter-v3.exe
+            src-tauri/target/x86_64-pc-windows-msvc/release/ffmpeg.exe
 
   build:
     needs: lint-and-test
@@ -66,6 +139,7 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            tauri_args: --config src-tauri/tauri.ffmpeg.conf.json
           - os: macos-latest
             target: x86_64-apple-darwin
           - os: macos-latest
@@ -96,6 +170,20 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Fetch ffmpeg (bundled with the Windows app)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          # LGPL build of FFmpeg; decodes HEIC (and HEVC video frames) when the
+          # Microsoft Store codecs aren't installed. Bundled next to the app.
+          curl -fsSL --retry 3 -o ffmpeg.zip \
+            https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip
+          mkdir -p src-tauri/binaries
+          unzip -q -j -o ffmpeg.zip '*/bin/ffmpeg.exe' -d src-tauri/binaries
+          mv src-tauri/binaries/ffmpeg.exe src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe
+          rm ffmpeg.zip
+          src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe -hide_banner -version | head -1
 
       - name: Extract changelog section for this tag
         id: changelog
@@ -142,7 +230,7 @@ jobs:
             See [README](https://github.com/${{ github.repository }}/blob/main/README.md) for full usage and shortcuts.
           releaseDraft: false
           prerelease: false
-          args: --target ${{ matrix.target }}
+          args: --target ${{ matrix.target }} ${{ matrix.tauri_args }}
           uploadWorkflowArtifacts: true
           uploadPlainBinary: true
 

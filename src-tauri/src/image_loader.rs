@@ -3,6 +3,7 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use image::{DynamicImage, GenericImageView, ImageReader};
 use exif::{In, Reader as ExifReader, Tag, Value};
+use crate::{constants, media};
 
 #[derive(Debug, Clone)]
 pub struct DecodedImage {
@@ -49,25 +50,53 @@ pub fn extract_raw_preview<P: AsRef<Path>>(file_path: P) -> Option<Vec<u8>> {
     Some(buffer)
 }
 
-/// Loads and resizes an image to fit a viewport box (e.g. 1920x1080)
+fn encode_jpeg(img: &DynamicImage) -> Option<Vec<u8>> {
+    // JPEG has no alpha channel: flatten first (PNG/GIF/HEIC may carry one).
+    let rgb = DynamicImage::ImageRgb8(img.to_rgb8());
+    let mut jpeg_bytes = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut jpeg_bytes);
+    rgb.write_to(&mut cursor, image::ImageFormat::Jpeg).ok()?;
+    Some(jpeg_bytes)
+}
+
+/// Previews: a video without a decodable frame still gets a placeholder
+/// card (it plays in the viewer anyway); a HEIF still without a codec
+/// returns `None` so the caller can tell the user to install the extension.
+fn special_or_placeholder<P: AsRef<Path>>(path: P, special: media::Special) -> Option<DynamicImage> {
+    match special {
+        media::Special::Frame(img) => Some(img),
+        media::Special::Unavailable if constants::is_video(&path) => Some(media::video_placeholder()),
+        media::Special::Unavailable => None,
+    }
+}
+
+/// Loads and resizes an image to fit a viewport box (e.g. 1920x1080).
+/// HEIC/HEIF and video files are decoded via [`crate::media`] (a video
+/// yields one representative frame).
 pub fn load_and_scale_image<P: AsRef<Path>>(file_path: P, max_dim: u32) -> Option<DecodedImage> {
-    let ext = file_path.as_ref().extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-        
-    let is_raw = matches!(ext.as_str(), "nef" | "cr2" | "arw" | "dng" | "cr3" | "orf" | "rw2" | "pef");
-    
+    let is_raw = constants::is_raw(&file_path);
+    let format = "image/jpeg";
+
+    if let Some(special) = media::decode_special(&file_path, Some(max_dim)) {
+        let img = special_or_placeholder(&file_path, special)?;
+        let img = if img.width() > max_dim || img.height() > max_dim {
+            img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+        } else {
+            img
+        };
+        let (w, h) = img.dimensions();
+        return Some(DecodedImage { bytes: encode_jpeg(&img)?, format, width: w, height: h });
+    }
+
     let img_bytes = if is_raw {
         extract_raw_preview(&file_path)?
     } else {
         std::fs::read(&file_path).ok()?
     };
-    
-    let format = "image/jpeg";
 
     // Fast path: check dimensions without full decode.
-    // For JPG/PNG/WebP that are already ≤ max_dim, skip decode entirely.
+    // For JPG/PNG/WebP/GIF that are already ≤ max_dim, skip decode entirely
+    // (the webview decodes the original bytes itself).
     if !is_raw {
         if let Ok(reader) = ImageReader::new(std::io::Cursor::new(&img_bytes)).with_guessed_format() {
             if let Ok((w, h)) = reader.into_dimensions() {
@@ -90,12 +119,9 @@ pub fn load_and_scale_image<P: AsRef<Path>>(file_path: P, max_dim: u32) -> Optio
     let (w, h) = img.dimensions();
     if w > max_dim || h > max_dim {
         let scaled = img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle);
-        let mut jpeg_bytes = Vec::new();
-        let mut cursor = std::io::Cursor::new(&mut jpeg_bytes);
-        scaled.write_to(&mut cursor, image::ImageFormat::Jpeg).ok()?;
         let (sw, sh) = scaled.dimensions();
         Some(DecodedImage {
-            bytes: jpeg_bytes,
+            bytes: encode_jpeg(&scaled)?,
             format,
             width: sw,
             height: sh,
@@ -111,12 +137,13 @@ pub fn load_and_scale_image<P: AsRef<Path>>(file_path: P, max_dim: u32) -> Optio
 }
 
 pub fn load_image_unscaled<P: AsRef<Path>>(file_path: P) -> Option<DecodedImage> {
-    let ext = file_path.as_ref().extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-        
-    let is_raw = matches!(ext.as_str(), "nef" | "cr2" | "arw" | "dng" | "cr3" | "orf" | "rw2" | "pef");
+    let is_raw = constants::is_raw(&file_path);
+
+    if let Some(special) = media::decode_special(&file_path, None) {
+        let img = special_or_placeholder(&file_path, special)?;
+        let (w, h) = img.dimensions();
+        return Some(DecodedImage { bytes: encode_jpeg(&img)?, format: "image/jpeg", width: w, height: h });
+    }
     
     let img_bytes = if is_raw {
         if let Some(preview) = extract_raw_preview(&file_path) {
@@ -125,10 +152,7 @@ pub fn load_image_unscaled<P: AsRef<Path>>(file_path: P) -> Option<DecodedImage>
             // If no RAW preview, try full raw decode via image crate
             let img = ImageReader::open(&file_path).ok()?.decode().ok()?;
             let (w, h) = img.dimensions();
-            let mut jpeg_bytes = Vec::new();
-            let mut cursor = std::io::Cursor::new(&mut jpeg_bytes);
-            img.write_to(&mut cursor, image::ImageFormat::Jpeg).ok()?;
-            return Some(DecodedImage { bytes: jpeg_bytes, format: "image/jpeg", width: w, height: h });
+            return Some(DecodedImage { bytes: encode_jpeg(&img)?, format: "image/jpeg", width: w, height: h });
         }
     } else {
         std::fs::read(&file_path).ok()?
@@ -202,33 +226,46 @@ pub fn calculate_focus_score(img: &DynamicImage) -> f64 {
     variance
 }
 
-/// Generates a thumbnail JPEG and returns it along with the focus score.
-pub fn generate_thumbnail<P: AsRef<Path>>(file_path: P, target_height: u32) -> Option<(Vec<u8>, f64)> {
-    let ext = file_path.as_ref().extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-        
-    let is_raw = matches!(ext.as_str(), "nef" | "cr2" | "arw" | "dng" | "cr3" | "orf" | "rw2" | "pef");
-    
-    let img_bytes = if is_raw {
-        extract_raw_preview(&file_path)?
-    } else {
-        std::fs::read(&file_path).ok()?
+/// A filmstrip thumbnail. `is_placeholder` marks a stand-in card (codec
+/// missing, no ffmpeg): it must not be cached, so the real thumbnail
+/// appears once the codec is installed.
+#[derive(Debug, Clone)]
+pub struct Thumbnail {
+    pub jpeg: Vec<u8>,
+    pub blur_score: f64,
+    pub is_placeholder: bool,
+}
+
+/// Generates a thumbnail JPEG along with the focus score.
+pub fn generate_thumbnail<P: AsRef<Path>>(file_path: P, target_height: u32) -> Option<Thumbnail> {
+    let is_raw = constants::is_raw(&file_path);
+
+    let (img, is_placeholder) = match media::decode_special(&file_path, Some(target_height * 4)) {
+        Some(media::Special::Frame(img)) => (img, false),
+        Some(media::Special::Unavailable) => (media::placeholder_for(&file_path), true),
+        None => {
+            let img_bytes = if is_raw {
+                extract_raw_preview(&file_path)?
+            } else {
+                std::fs::read(&file_path).ok()?
+            };
+            let img = ImageReader::new(std::io::Cursor::new(&img_bytes))
+                .with_guessed_format().ok()?
+                .decode().ok()?;
+            (img, false)
+        }
     };
-    
-    let img = ImageReader::new(std::io::Cursor::new(&img_bytes))
-        .with_guessed_format().ok()?
-        .decode().ok()?;
         
     let scaled = img.resize_to_fill(target_height * 3 / 2, target_height, image::imageops::FilterType::Triangle);
-    let blur_score = calculate_focus_score(&scaled);
+    // Placeholders have no focus to measure and the focus meter is hidden
+    // for videos: 0 hides the filmstrip focus bar.
+    let blur_score = if is_placeholder || constants::is_video(&file_path) {
+        0.0
+    } else {
+        calculate_focus_score(&scaled)
+    };
     
-    let mut jpeg_bytes = Vec::new();
-    let mut cursor = std::io::Cursor::new(&mut jpeg_bytes);
-    scaled.write_to(&mut cursor, image::ImageFormat::Jpeg).ok()?;
-    
-    Some((jpeg_bytes, blur_score))
+    Some(Thumbnail { jpeg: encode_jpeg(&scaled)?, blur_score, is_placeholder })
 }
 
 /// Wire format for `get_thumbnail_data` raw IPC responses:
@@ -255,6 +292,47 @@ pub fn decode_thumb_response(buf: &[u8]) -> Option<(f64, &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)
+    }
+
+    #[test]
+    fn heic_thumbnail_is_real_or_uncached_placeholder() {
+        let t = generate_thumbnail(fixture("sample.heic"), 120).expect("HEIC always yields a thumbnail");
+        assert_eq!(&t.jpeg[..2], &[0xFF, 0xD8], "thumbnail must be JPEG");
+        if t.is_placeholder {
+            assert_eq!(t.blur_score, 0.0);
+        }
+        // A real decode must give a real thumbnail. (A registered HEIF
+        // decoder alone is not enough: without the HEVC codec WIC opens the
+        // file but cannot decode it, which is the placeholder case.)
+        assert_eq!(t.is_placeholder, !is_decodable_here());
+    }
+
+    #[test]
+    fn heic_preview_is_jpeg_or_signals_missing_codec() {
+        match load_and_scale_image(fixture("sample.heic"), 1920) {
+            Some(d) => {
+                assert_eq!(&d.bytes[..2], &[0xFF, 0xD8]);
+                assert_eq!(d.width.max(d.height), 96);
+            }
+            // None => main.rs answers with media::HEIF_CODEC_MISSING.
+            None => assert!(!is_decodable_here(), "decodable HEIC must yield a preview"),
+        }
+    }
+
+    fn is_decodable_here() -> bool {
+        matches!(media::decode_special(fixture("sample.heic"), None), Some(media::Special::Frame(_)))
+    }
+
+    #[test]
+    fn missing_video_preview_falls_back_to_placeholder_card() {
+        let d = load_and_scale_image("/definitely/not/here.mp4", 1920).unwrap();
+        assert_eq!((d.width, d.height), (640, 360));
+        let t = generate_thumbnail("/definitely/not/here.mov", 120).unwrap();
+        assert!(t.is_placeholder);
+    }
 
     #[test]
     fn thumb_response_roundtrip() {

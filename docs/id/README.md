@@ -88,6 +88,16 @@ Foto bakal otomatis ke-sortir ke dalam folder:
 
 - **Keyboard-first** — nggak perlu mouse sama sekali.
 - **RAW support** — NEF, CR2, CR3, ARW, DNG, ORF, RW2, PEF. Pake preview biar cepet.
+- **Foto** — JPG, PNG, WebP, GIF, HEIC/HEIF (iPhone)
+  - HEIC di Windows dibuka sama Windows (WIC) kalau **HEIF Image Extensions** + **HEVC Video Extensions** dari Microsoft Store sudah terpasang; kalau belum, dibuka pakai **ffmpeg yang sudah ikut di installer Windows** — nggak perlu beli codec. Cuma kalau dua-duanya gagal, muncul "Pasang HEIF Image Extensions dari Microsoft Store" plus gambar pengganti; file-nya tetap bisa di-rating, di-pick, dan di-export
+  - Tanggal foto dan kamera diambil dari EXIF HEIC, atau dari metadata Windows kalau EXIF-nya nggak kebaca. Foto sudah tegak dari decoder-nya, jadi orientasi EXIF nggak diputar lagi
+- **GIF** — GIF animasi diputar di viewer; pas di-zoom/diputar yang tampil frame pertama. Thumbnail dan meter fokus pake frame pertama
+- **Video** — MP4, MOV, M4V (termasuk HEVC/H.265 dari iPhone) dan `.hevc` mentah. Rating, pick, undo, dan export sama persis kayak foto
+  - Diputar langsung di viewer dengan kontrol di layar; `Ctrl+Space` play/pause, `Ctrl+←/→` maju/mundur 5 detik, `Ctrl+Shift+M` mute. Volume diingat. Lihat [shortcut keyboard](../keyboard_shortcuts.md)
+  - Filmstrip nampilin badge `▶` plus durasi. Thumbnail diambil dari thumbnail Windows Explorer (di-cache kayak thumbnail foto), lalu dari ffmpeg bawaan; kalau dua-duanya nggak bisa, muncul ikon video
+  - Putar HEVC/H.265 butuh **HEVC Video Extensions** dari Microsoft Store (berbayar; sebagian PC sudah bawaan); kalau belum ada, muncul "Pasang HEVC Video Extensions dari Microsoft Store" dan gambar diam — rating dan export tetap bisa. File `.hevc` mentah (tanpa container) selalu cuma gambar diam
+  - **ffmpeg**: installer Windows menyertakan [FFmpeg](https://ffmpeg.org) versi LGPL (dari [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), source tersedia di sana) sebagai `ffmpeg.exe` di sebelah aplikasi. Cuma dipakai buat buka foto HEIC dan frame video. Di OS lain dipakai `ffmpeg` dari PATH kalau ada; `PHOTO_SORTER_FFMPEG` bisa menunjuk ke binary tertentu
+  - Mode compare dan meter fokus disembunyiin buat video. Export pake fingerprint cepat buat video
 - **EXIF display** — liat ISO, aperture, shutter speed, lens, kamera.
 - **Compare mode** — pencet `C` buat liat 2 foto side-by-side. Pilih yang paling tajam.
 - **Focus meter** — deteksi blur otomatis, ditampilin pake warna (ijo/kuning/merah).
@@ -153,6 +163,7 @@ photo-sorter-v3/
 │   │   ├── main.rs         ← Perintah-perintah Tauri IPC
 │   │   ├── database.rs     ← SQLite + cache thumbnail
 │   │   ├── image_loader.rs ← Decode RAW + resize + blur score
+│   │   ├── media.rs        ← HEIC + frame video (WIC / Shell / ffmpeg)
 │   │   ├── exif.rs         ← Ekstrak EXIF
 │   │   └── state.rs        ← AppState, ImageCache, filter, export
 │   ├── Cargo.toml
